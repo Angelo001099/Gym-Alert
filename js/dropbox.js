@@ -5,13 +5,15 @@ const ls = {
   get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
 };
+// App key pubblica dell'app Dropbox di Angelo (con PKCE il segreto non serve e non va mai messo qui)
+const DEFAULT_KEY = 'ix67be9k4e2t6ze';
 const redirectUri = () => location.origin + location.pathname;
 const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 // Dropbox-API-Arg accetta solo ASCII: i caratteri accentati vanno scritti come \uXXXX
 const argHeader = o => JSON.stringify(o).replace(/[\u007f-￿]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 
 export const dbx = {
-  appKey: () => ls.get(K.key) || '',
+  appKey: () => ls.get(K.key) || DEFAULT_KEY,
   setAppKey(k) { ls.set(K.key, (k || '').trim() || null); },
   connected: () => !!ls.get(K.refresh),
   disconnect() { for (const k of [K.refresh, K.access, K.exp]) ls.set(k, null); },

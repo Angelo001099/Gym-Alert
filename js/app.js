@@ -64,7 +64,7 @@ function renderPlanBox(msg) {
   const p = S.plan, old = p.key && p.key.date && p.key.date !== today();
   box.innerHTML = '<p><b style="font:800 26px var(--head)">' + esc(p.name) + '</b>' + (p.key && p.key.date ? ' <span class="muted">· ' + esc(new Date(p.key.date + 'T12:00').toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })) + '</span>' : '') + '</p>'
     + (old ? '<p class="err">È il piano di un altro giorno: aprendo il Quaderno su oggi arriva quello giusto.</p>' : '')
-    + '<ol>' + p.ex.map(e => '<li>' + esc(e.n) + ' <span class="muted">· ' + e.s + ' × ' + esc(rangeStr(e.r)) + (e.kg && e.kg[0] != null ? ' · ' + fmt(e.kg[0]) + ' kg' : '') + ' · ' + esc(catalogFor(e.id, e.n).view || '') + '</span></li>').join('') + '</ol>';
+    + '<ol>' + p.ex.map(e => '<li>' + esc(e.n) + ' <span class="muted">· ' + (e.topReps ? 'top set × ' + e.topReps + ', poi ' + (e.s - 1) + ' × ' + esc(rangeStr(e.r)) : e.s + ' × ' + esc(rangeStr(e.r))) + (e.kg && e.kg[0] != null ? ' · ' + fmt(e.kg[0]) + ' kg' : '') + ' · ' + esc(catalogFor(e.id, e.n).view || '') + '</span></li>').join('') + '</ol>';
 }
 async function loadPlan(quiet) {
   let plan = null, msg = '';
@@ -222,7 +222,7 @@ function openRest(set, sec, t) {
   renderKg(set);
   const sel = $('#rest-ex'); sel.innerHTML = (S.plan.ex || []).map(e => '<option value="' + esc(e.id) + '"' + (e.id === set.exId ? ' selected' : '') + '>' + esc(e.n) + '</option>').join('');
   const nx = curEx();
-  $('#next-line').textContent = nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) + ' di ' + nx.s + ' · ' + rangeStr(nx.r) + ' rip' + (planKg(nx, setsOf(nx.id).length) != null ? ' · ' + fmt(planKg(nx, setsOf(nx.id).length)) + ' kg' : '') + ' · mettiti ' + (catalogFor(nx.id, nx.n).view || 'di lato') : '';
+  $('#next-line').textContent = nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) + ' di ' + nx.s + ' · ' + (nx.topReps && !setsOf(nx.id).length ? nx.topReps : rangeStr(nx.r)) + ' rip' + (planKg(nx, setsOf(nx.id).length) != null ? ' · ' + fmt(planKg(nx, setsOf(nx.id).length)) + ' kg' : '') + ' · mettiti ' + (catalogFor(nx.id, nx.n).view || 'di lato') : '';
   setState('Recupero', 'rest');
 }
 function renderRir(set) {
@@ -407,7 +407,7 @@ function settingsHtml() {
     + '<label class="field"><span>Fine serie dopo</span>' + sel('s-idle', [[5, '5 secondi fermo'], [7, '7 secondi fermo'], [10, '10 secondi fermo'], [15, '15 secondi fermo']], s.idle) + '</label></div>'
     + '<h3>Dropbox: il ponte con il Quaderno</h3>'
     + (dbx.connected() ? '<p>Collegato. Il Trainer legge da Dropbox l’allenamento mandato dal Quaderno e ci scrive ogni serie; il Quaderno la importa da solo.</p><div class="row"><button class="b small" id="s-disc">Scollega Dropbox</button></div>'
-      : '<p>Da fare una volta sola, dall’iPad:</p><ol class="steps"><li>Apri <a href="https://www.dropbox.com/developers/apps/create" target="_blank" rel="noopener" style="color:var(--yellow)">dropbox.com/developers/apps/create</a> e accedi.</li><li>Scegli <b>Scoped access</b> e <b>App folder</b>. Nome: <code>Gym Alert Angelo</code> (se è occupato, aggiungi un numero). Crea.</li><li>Nella scheda <b>Permissions</b> spunta <code>files.metadata.read</code>, <code>files.content.write</code> e <code>files.content.read</code>, poi <b>Submit</b>.</li><li>Nella scheda <b>Settings</b>, in <b>Redirect URIs</b> aggiungi <code>' + esc(location.origin + location.pathname) + '</code> e tocca <b>Add</b>.</li><li>Copia la <b>App key</b> e incollala qui sotto, poi tocca Collega.</li></ol>'
+      : '<p>Da fare una volta sola, dall’iPad:</p><ol class="steps"><li>Apri <a href="https://www.dropbox.com/developers/apps/create" target="_blank" rel="noopener" style="color:var(--yellow)">dropbox.com/developers/apps/create</a> e accedi.</li><li>Scegli <b>Scoped access</b> e <b>App folder</b>. Nome: <code>Gym Alert Angelo</code> (se è occupato, aggiungi un numero). Crea.</li><li>Nella scheda <b>Permissions</b> spunta <code>files.metadata.read</code>, <code>files.content.write</code> e <code>files.content.read</code>, poi <b>Submit</b>.</li><li>Nella scheda <b>Settings</b>, in <b>Redirect URIs</b> aggiungi <code>' + esc(location.origin + location.pathname) + '</code> e tocca <b>Add</b>.</li><li>La App key è già inserita qui sotto: tocca Collega e consenti l’accesso.</li></ol>'
         + '<div class="row"><label class="field"><span>App key</span><input id="s-key" autocomplete="off" autocapitalize="off" spellcheck="false" value="' + esc(dbx.appKey()) + '"></label><button class="b red" id="s-conn">Collega Dropbox</button></div>');
 }
 function renderSettings() { for (const id of ['#settings', '#m-settings']) $(id).innerHTML = settingsHtml(); }
