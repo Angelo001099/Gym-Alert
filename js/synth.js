@@ -43,11 +43,12 @@ export function frame(o, jitter = 0) {
     }
   }
   put(0, nose, 0);
-  // origine tra le anche
+  // immagine 16:9: 2,6 m di campo verticale, piedi fermi a terra come in una ripresa vera (o.shiftX sposta tutto il corpo)
+  const sx = o.shiftX || 0;
+  for (let i = 0; i < N; i++) img[i] = { x: 0.5 + (w[i].x + sx) / (2.6 * 16 / 9), y: 0.92 + w[i].y / 2.6, z: 0, visibility: 0.99 };
+  // world: origine tra le anche
   const hx = (w[23].x + w[24].x) / 2, hy = (w[23].y + w[24].y) / 2;
   for (const p of w) { p.x -= hx; p.y -= hy; }
-  // immagine 16:9: 2,6 m di campo verticale, corpo al centro
-  for (let i = 0; i < N; i++) img[i] = { x: 0.5 + w[i].x / (2.6 * 16 / 9), y: 0.56 + w[i].y / 2.6, z: 0, visibility: 0.99 };
   return { w, img };
 }
 // profilo di una ripetizione: riposo → lontano (durata a) → pausa (p) → ritorno (c)

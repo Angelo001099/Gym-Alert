@@ -145,7 +145,8 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
   <button class="b red" id="b-end">Fine serie</button>
   <button class="b yellow small" id="b-skip" hidden>Salta avvicinamenti</button>
   <span class="sp"></span>
-  <button class="b small" id="b-voice" aria-pressed="true">Voce</button>
+  <button class="b small" id="b-undo">Annulla ultima</button>
+  <button class="b small" id="b-pause" aria-pressed="false">Pausa</button>
   <button class="b small" id="b-menu">Menu</button>
 </nav>
 
@@ -248,6 +249,9 @@ td.n{font:700 20px var(--head);text-align:right}
     <div class="row"><button class="b" id="m-resume">Riprendi</button><button class="b" id="m-plan">Ricarica il piano dal Quaderno</button><button class="b red" id="m-finish">Finisci l’allenamento</button></div>
     <h3>Esercizi di oggi</h3>
     <div id="m-list"></div>
+    <h3>Serie registrate</h3>
+    <p class="muted">Se ne ha contata una per sbaglio, eliminala: KENSEI torna a quella serie.</p>
+    <div id="m-sets"></div>
     <h3>Impostazioni</h3>
     <div id="m-settings"></div>
   </div>

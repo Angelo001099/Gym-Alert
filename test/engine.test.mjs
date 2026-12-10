@@ -104,6 +104,52 @@ console.log('Squat visto da entrambi i lati: nessun doppio conteggio');
   ok(r.end && r.end.set.reps === 6, 'ripetizioni ' + (r.end && r.end.set.reps));
 }
 
+console.log('Fermo davanti alla fotocamera, con tremolio e punti che saltano: nessuna ripetizione');
+{
+  const { frame } = await import('../js/synth.js');
+  for (const ex of [{ id: 'squat_bil', n: 'Squat', t: '2-0-X' }, { id: 'curl_ez', n: 'Curl', t: '2-0-1' }, { id: 'alz_lat', n: 'Alzate', t: '2-0-1' }]) {
+    const tr = new SetTracker(ex); let reps = 0;
+    for (let i = 0; i < 30 * 60; i++) {
+      const t = i / 30, f = frame({ knee: 176 + Math.sin(t * 7) * 2, elbow: 160 + Math.sin(t * 5) * 3, lean: 5 }, 0.012);
+      // ogni 2,5 secondi un ginocchio o un gomito "salta" per un fotogramma, come fa MediaPipe con un punto coperto
+      if (i % 75 === 0) { f.w[25].y += 0.3; f.w[13].x += 0.25; f.w[15].y -= 0.3; }
+      reps += tr.frame(f.w, f.img, t).filter(e => e.type === 'rep').length;
+    }
+    ok(reps === 0, ex.n + ': ripetizioni contate stando fermo un minuto: ' + reps);
+  }
+}
+
+console.log('Di lato: il braccio coperto "vaga" (succede con MediaPipe), quello visibile è fermo: nessuna ripetizione');
+{
+  const { frame } = await import('../js/synth.js');
+  const tr = new SetTracker({ id: 'curl_ez', n: 'Curl', t: '2-0-1' }); let reps = 0;
+  for (let i = 0; i < 30 * 60; i++) {
+    const t = i / 30, f = frame({ elbow: 160, right: { elbow: 150 - 55 * (0.5 - 0.5 * Math.cos(t * 2.1)) } }, 0.004);
+    for (const k of [12, 14, 16, 20, 24, 26, 28, 30, 32]) { f.img[k].visibility = 0.55; f.w[k].visibility = 0.55; }
+    reps += tr.frame(f.w, f.img, t).filter(e => e.type === 'rep').length;
+  }
+  ok(reps === 0, 'ripetizioni contate in un minuto: ' + reps);
+}
+
+console.log('Cammino davanti alla fotocamera, mi sistemo, poi faccio 3 squat: contate solo le 3');
+{
+  const { frame } = await import('../js/synth.js');
+  const tr = new SetTracker({ id: 'squat_bil', n: 'Squat', t: '2-0-X' }); const ev = []; let t = 0;
+  const push = (fn, dur) => { for (let i = 0; i < dur * 30; i++) { const f = frame(fn(i / (dur * 30), t), 0.004); ev.push(...tr.frame(f.w, f.img, t)); t += 1 / 30; } };
+  // entra camminando da sinistra: le ginocchia si piegano a turno fino a 115°
+  push((u, tt) => ({ shiftX: -1.4 + u * 1.4, knee: 180 - 65 * Math.max(0, Math.sin(tt * 6)), right: { knee: 180 - 65 * Math.max(0, -Math.sin(tt * 6)) }, lean: 8 }), 5);
+  // si sistema: piccoli aggiustamenti e un passo indietro
+  push((u, tt) => ({ shiftX: u < 0.5 ? 0 : -0.15 * (u - 0.5) * 2, knee: 170 - 12 * Math.abs(Math.sin(tt * 3)), lean: 5 }), 3);
+  push(() => ({ shiftX: -0.15, knee: 176, lean: 8 }), 2.5);
+  const e = u => 176 - 126 * (0.5 - 0.5 * Math.cos(Math.PI * u));
+  for (let k = 0; k < 3; k++) { push(u => ({ shiftX: -0.15, knee: e(u), lean: 10 + 30 * (1 - e(u) / 176) }), 2); push(u => ({ shiftX: -0.15, knee: e(1 - u), lean: 10 + 30 * (1 - e(1 - u) / 176) }), 1); push(() => ({ shiftX: -0.15, knee: 176, lean: 10 }), 1); }
+  push(() => ({ shiftX: -0.15, knee: 176, lean: 8 }), 9);
+  const reps = ev.filter(x => x.type === 'rep').length, end = ev.find(x => x.type === 'setEnd');
+  ok(reps === 3, 'ripetizioni contate: ' + reps);
+  ok(end && end.set.reps === 3, 'serie registrata con 3 ripetizioni');
+  ok(ev.findIndex(x => x.type === 'armed') > -1, 'parte a contare solo dopo che sei fermo in posizione');
+}
+
 console.log('Superserie: ordine alternato');
 {
   const q = buildQueue({ ex: [{ id: 'a', s: 2 }, { id: 'b', s: 3, ss: 1 }, { id: 'c', s: 3, ss: 2 }, { id: 'd', s: 1 }] });
