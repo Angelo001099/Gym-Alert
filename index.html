@@ -105,6 +105,22 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 <div class="frame-msg" id="frame-msg" hidden></div>
 
 <style>
+.kgpanel{position:fixed;left:calc(var(--sal) + 20px);top:clamp(150px,24vh,220px);background:rgba(28,32,35,.9);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;border-left:6px solid var(--yellow)}
+.kgpanel.ask{animation:ask 1.6s ease-in-out 3}
+@keyframes ask{50%{border-left-color:var(--red);box-shadow:0 0 0 4px rgba(229,49,43,.45)}}
+.kgpanel .lbl{font:700 18px/1 var(--head);color:var(--dim)}
+.kgrow{display:flex;align-items:center;gap:8px}
+.kgrow .b{min-width:58px;min-height:58px;font-size:30px;padding:0}
+.kgin{width:118px;min-height:58px;border:0;border-radius:10px;background:var(--floor2);text-align:center;font:800 40px/1 var(--head);color:var(--chalk);-webkit-user-select:text;user-select:text}
+.kgnote{font-size:14px;color:var(--dim);max-width:270px}
+</style>
+<section class="kgpanel" id="kgpanel" hidden aria-label="Peso di questa serie">
+  <span class="lbl" id="kg-lbl">Peso di questa serie</span>
+  <div class="kgrow"><button class="b" data-kg="-1" aria-label="Meno peso">−</button><input class="kgin" id="kg-in" inputmode="decimal" autocomplete="off" aria-label="Peso"><button class="b" data-kg="1" aria-label="Più peso">+</button></div>
+  <span class="kgnote" id="kg-note"></span>
+</section>
+
+<style>
 .bar{position:fixed;z-index:5;left:0;right:0;bottom:0;padding:12px calc(var(--sar) + 16px) calc(var(--sab) + 14px) calc(var(--sal) + 16px);display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
 .b{min-height:64px;min-width:64px;padding:0 18px;border:0;border-radius:12px;background:rgba(38,43,47,.92);font:700 22px/1 var(--head);color:var(--chalk)}
 .b:active{transform:scale(.97)}
@@ -189,12 +205,15 @@ td.n{font:700 20px var(--head);text-align:right}
     <p style="text-align:center;font:700 22px/1.2 var(--head)"><span class="muted">Prossimo:</span> <span id="next-line"></span></p>
     <div class="row" style="justify-content:center"><button class="b green" id="b-ready">Sono pronto</button><button class="b small" id="b-rest-plus">+15"</button><button class="b small" id="b-del-set">Annulla questa serie</button></div>
     <p class="muted" style="text-align:center">Puoi anche iniziare la serie e basta: il Trainer se ne accorge da solo.</p>
+    <h3>Peso per la prossima serie</h3>
+    <div class="kg"><button class="b" data-kgn="-1" aria-label="Meno peso alla prossima serie">−</button><input class="kgin" id="kgn-in" inputmode="decimal" autocomplete="off" aria-label="Peso della prossima serie"><button class="b" data-kgn="1" aria-label="Più peso alla prossima serie">+</button><span class="muted" id="kgn-unit"></span></div>
+    <p class="muted" id="kgn-note"></p>
     <div class="sum" id="rest-sum"></div>
     <div id="rest-faults"></div>
     <h3>Quante ripetizioni avevi ancora in canna?</h3>
     <div class="rir" id="rest-rir"></div>
     <p class="muted" id="rir-note"></p>
-    <h3>Carico usato</h3>
+    <h3>Carico usato in questa serie</h3>
     <div class="kg"><button class="b" id="kg-minus" aria-label="Meno carico">−</button><output id="kg-out">–</output><button class="b" id="kg-plus" aria-label="Più carico">+</button><span class="muted" id="kg-unit"></span></div>
     <div class="row">
       <label class="field"><span>Questa serie era di</span><select id="rest-ex"></select></label>

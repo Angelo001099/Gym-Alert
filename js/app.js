@@ -22,10 +22,10 @@ const FREE = [['squat_bil', 'Squat con bilanciere'], ['rdl_bil', 'Stacco rumeno 
 
 /* ---------- stato ---------- */
 const S = {
-  settings: Object.assign({ voice: true, count: true, cam: 'user', model: 'full', idle: 7 }, store.get('settings', {})),
+  settings: Object.assign({ voice: true, count: true, cam: 'user', model: 'full', idle: 7, kgMode: 'ask' }, store.get('settings', {})),
   plan: null, queue: [], qi: 0, exIndex: [],
   session: null, tracker: null, phase: 'setup', adj: 0,
-  rest: null, lastSet: null, landmarker: null, video: null, demo: null,
+  rest: null, lastSet: null, kgSel: null, landmarker: null, video: null, demo: null,
   lastFrameT: 0, framingT: 0, spokenOnce: {}, sync: { state: 'off', at: null }
 };
 const saveSettings = () => store.set('settings', S.settings);
@@ -98,15 +98,49 @@ function armTracker() {
   const ex = curEx(); if (!ex) { S.tracker = null; return; }
   S.tracker = new SetTracker(ex, { idleEnd: S.settings.idle });
   S.adj = 0; S.spokenOnce = {};
-  renderHud();
+  renderHud(); renderKgPanel(true);
 }
 function planKg(ex, n) { const k = ex.kg || []; return k[n] ?? k[k.length - 1] ?? null; }
+const NOKG = new Set(['plyo', 'bw', 'time']);
+const hasKg = ex => ex && !NOKG.has(ex.k) && catalogFor(ex.id, ex.n).f !== 'time';
+const roundKg = v => Math.round(v * 4) / 4;
+// peso proposto: quello del Quaderno, spostato della stessa differenza che hai scelto tu nella serie prima (così il back-off resta un back-off)
+function defaultKg(ex, n) {
+  const p = planKg(ex, n), last = setsOf(ex.id).slice(-1)[0];
+  if (last && last.kg != null) { const pp = planKg(ex, last.n); return p != null && pp != null ? roundKg(Math.max(0, p + (last.kg - pp))) : last.kg; }
+  return p;
+}
+function curKg(ex) {
+  if (!ex) return null; const n = setsOf(ex.id).length;
+  return S.kgSel && S.kgSel.exId === ex.id && S.kgSel.n === n ? S.kgSel.value : defaultKg(ex, n);
+}
+function setKg(ex, v) { if (!ex) return; S.kgSel = { exId: ex.id, n: setsOf(ex.id).length, value: v == null || !Number.isFinite(v) ? null : roundKg(Math.max(0, v)) }; renderKgPanel(); renderHud(); if (S.rest) renderKgNext(); }
+function renderKgPanel(pulse) {
+  const ex = curEx(), box = $('#kgpanel');
+  const show = S.phase !== 'setup' && S.phase !== 'done' && hasKg(ex) && S.settings.kgMode === 'ask';
+  box.hidden = !show; if (!show) return;
+  const v = curKg(ex), p = planKg(ex, setsOf(ex.id).length), inp = $('#kg-in');
+  if (document.activeElement !== inp) inp.value = v == null ? '' : String(v).replace('.', ',');
+  $('#kg-lbl').textContent = 'Peso di questa serie · ' + (ex.unit || 'kg');
+  $('#kg-note').textContent = p == null ? 'Il Quaderno non ha un carico: scrivi quello che hai messo.' : v === p ? 'Come nel Quaderno.' : 'Nel Quaderno: ' + fmt(p) + '. Registro ' + fmt(v) + '.';
+  if (pulse) { box.classList.remove('ask'); void box.offsetWidth; box.classList.add('ask'); }
+}
+function renderKgNext() {
+  const ex = curEx(), inp = $('#kgn-in'); if (!inp) return;
+  const show = hasKg(ex); for (const el of [inp.parentElement, inp.parentElement.previousElementSibling, $('#kgn-note')]) el.hidden = !show;
+  if (!show) return;
+  const v = curKg(ex), p = planKg(ex, setsOf(ex.id).length);
+  if (document.activeElement !== inp) inp.value = v == null ? '' : String(v).replace('.', ',');
+  $('#kgn-unit').textContent = ex.unit || 'kg';
+  $('#kgn-note').textContent = ex.n + (p != null && p !== v ? ' · nel Quaderno ' + fmt(p) : '') + '. Cambialo mentre carichi i dischi.';
+}
+const parseKg = s => { const v = parseFloat(String(s).replace(',', '.')); return Number.isFinite(v) ? v : null; };
 function recordSet(sum) {
   const ex = exById(sum.exId) || curEx(); const n = setsOf(ex.id).length;
   const prev = S.session.sets[S.session.sets.length - 1];
   const reps = Math.max(0, sum.reps + S.adj);
   const set = {
-    id: uid(), exId: ex.id, name: ex.n, n, reps, partials: sum.partials, sides: sum.sides, kg: planKg(ex, n), rir: null, rirEst: sum.rirEst,
+    id: uid(), exId: ex.id, name: ex.n, n, reps, partials: sum.partials, sides: sum.sides, kg: hasKg(ex) ? curKg(ex) : null, kgPlan: planKg(ex, n), rir: null, rirEst: sum.rirEst,
     tStart: sum.tStart != null ? iso(sum.tStart) : null, tEnd: iso(sum.tEnd ?? now()), dur: sum.dur,
     rest: prev && prev.tEnd && sum.tStart != null ? Math.max(0, Math.round((new Date(iso(sum.tStart)) - new Date(prev.tEnd)) / 1000)) : null,
     ecc: sum.ecc, conc: sum.conc, vl: sum.vl, score: sum.score, faults: (sum.faults || []).map(f => ({ k: f.k, sev: f.sev, txt: f.txt, cue: f.cue, n: f.n })), manualAdj: S.adj || 0, repsDetail: sum.repsDetail
@@ -139,7 +173,7 @@ function renderSync() {
 function renderHud() {
   const ex = curEx();
   if (!ex) { $('#ex-name').textContent = 'Allenamento completato'; $('#ex-sub').innerHTML = ''; return; }
-  const n = setsOf(ex.id).length, cfg = catalogFor(ex.id, ex.n), kg = planKg(ex, n);
+  const n = setsOf(ex.id).length, cfg = catalogFor(ex.id, ex.n), kg = hasKg(ex) ? curKg(ex) : null;
   const target = ex.topReps && n === 0 ? String(ex.topReps) : rangeStr(ex.r);
   $('#ex-name').textContent = ex.n;
   const tags = ['<span class="tag set">Serie ' + Math.min(n + 1, Math.max(ex.s, n + 1)) + ' di ' + ex.s + '</span>', '<span class="tag">' + esc(target) + (ex.side ? ' per lato' : '') + ' rip</span>'];
@@ -204,7 +238,8 @@ function endSet(sum, t) {
   if (S.qi < 0) { speak('Serie finita: ' + set.reps + ' ripetizioni. Allenamento completato, ottimo lavoro', true); finish(); return; }
   armTracker();
   if (restSec <= 0) { S.phase = 'ready'; speak(set.reps + '. Subito ' + nx.n, true); setState('Superserie: vai', 'go'); return; }
-  speak('Serie finita: ' + set.reps + ' ripetizioni.' + (top ? ' Ricorda: ' + top.cue + '.' : '') + ' Recupero ' + restWords(restSec), true);
+  const nk = hasKg(nx) && S.settings.kgMode === 'ask' && curKg(nx) != null ? ' Prossima serie: ' + String(curKg(nx)).replace('.', ',') + ' chili, cambialo se ne metti un altro.' : '';
+  speak('Serie finita: ' + set.reps + ' ripetizioni.' + (top ? ' Ricorda: ' + top.cue + '.' : '') + ' Recupero ' + restWords(restSec) + '.' + nk, true);
   openRest(set, restSec, t);
 }
 
@@ -219,10 +254,10 @@ function openRest(set, sec, t) {
     + box(set.score ?? '–', 'voto di esecuzione') + box(set.ecc != null ? fmt(set.ecc) + '"' : '–', 'discesa media') + box(set.vl != null ? Math.round(set.vl * 100) + '%' : '–', 'velocità persa');
   $('#rest-faults').innerHTML = set.faults.length ? '<h3>Da correggere</h3><ul class="flist">' + set.faults.map(f => '<li class="' + (f.sev === 'err' ? 'err' : '') + '">' + esc(f.cue) + ' <span class="muted">(' + f.n + ' rip. · ' + esc(f.txt) + ')</span></li>').join('') + '</ul>' : '<p style="margin-top:12px">Esecuzione pulita in tutte le ripetizioni.</p>';
   renderRir(set);
-  renderKg(set);
+  renderKg(set); renderKgNext();
   const sel = $('#rest-ex'); sel.innerHTML = (S.plan.ex || []).map(e => '<option value="' + esc(e.id) + '"' + (e.id === set.exId ? ' selected' : '') + '>' + esc(e.n) + '</option>').join('');
   const nx = curEx();
-  $('#next-line').textContent = nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) + ' di ' + nx.s + ' · ' + (nx.topReps && !setsOf(nx.id).length ? nx.topReps : rangeStr(nx.r)) + ' rip' + (planKg(nx, setsOf(nx.id).length) != null ? ' · ' + fmt(planKg(nx, setsOf(nx.id).length)) + ' kg' : '') + ' · mettiti ' + (catalogFor(nx.id, nx.n).view || 'di lato') : '';
+  $('#next-line').textContent = nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) + ' di ' + nx.s + ' · ' + (nx.topReps && !setsOf(nx.id).length ? nx.topReps : rangeStr(nx.r)) + ' rip' + (hasKg(nx) && curKg(nx) != null ? ' · ' + fmt(curKg(nx)) + ' kg' : '') + ' · mettiti ' + (catalogFor(nx.id, nx.n).view || 'di lato') : '';
   setState('Recupero', 'rest');
 }
 function renderRir(set) {
@@ -233,7 +268,7 @@ function renderRir(set) {
 function renderKg(set) { $('#kg-out').textContent = set.kg == null ? '–' : fmt(set.kg); const ex = exById(set.exId); $('#kg-unit').textContent = ex && ex.unit ? ex.unit : 'kg'; }
 function closeRest(auto) {
   if (!S.rest) return;
-  S.rest = null; $('#sh-rest').hidden = true;
+  S.rest = null; $('#sh-rest').hidden = true; renderKgPanel(!auto);
   if (!auto) setState('Pronto: inizia quando vuoi');
 }
 function tickRest() {
@@ -353,9 +388,9 @@ async function begin({ demo } = {}) {
   S.qi = Math.max(0, nextQi(0));
   armTracker(); S.phase = 'ready';
   $('#sh-start').hidden = true; $('#bar').hidden = false;
-  keepAwake(); renderSync(); setState('Pronto: inizia quando vuoi');
-  const ex = curEx();
-  speak('Si parte. ' + (ex ? ex.n + ', mettiti ' + (catalogFor(ex.id, ex.n).view || 'di lato') + '. Inizia quando vuoi' : ''), true);
+  keepAwake(); renderSync(); setState('Pronto: inizia quando vuoi'); renderKgPanel(true);
+  const ex = curEx(), k0 = hasKg(ex) && S.settings.kgMode === 'ask' && curKg(ex) != null ? '. Peso: ' + String(curKg(ex)).replace('.', ',') + ' chili, cambialo a sinistra se ne metti un altro' : '';
+  speak('Si parte. ' + (ex ? ex.n + ', mettiti ' + (catalogFor(ex.id, ex.n).view || 'di lato') + k0 + '. Inizia quando vuoi' : ''), true);
   requestAnimationFrame(loop);
   if (dbx.connected()) syncNow();
 }
@@ -386,7 +421,7 @@ function makeDemo(m) {
 
 function finish() {
   S.phase = 'done'; S.session.finished = true; persist(); syncNow();
-  $('#sh-rest').hidden = true; $('#sh-menu').hidden = true; $('#sh-done').hidden = false; $('#bar').hidden = true;
+  $('#sh-rest').hidden = true; $('#sh-menu').hidden = true; $('#sh-done').hidden = false; $('#bar').hidden = true; $('#kgpanel').hidden = true;
   const sets = S.session.sets;
   const tot = sets.reduce((a, s) => a + (s.reps || 0), 0), sc = sets.filter(s => s.score != null);
   const rests = sets.map(s => s.rest).filter(x => x != null);
@@ -405,6 +440,7 @@ function settingsHtml() {
     + '<div class="row"><label class="field"><span>Fotocamera</span>' + sel('s-cam', [['user', 'Frontale (ti vedi)'], ['environment', 'Posteriore (più nitida)']], s.cam) + '</label>'
     + '<label class="field"><span>Modello</span>' + sel('s-model', [['full', 'Completo (più preciso)'], ['lite', 'Leggero (più veloce)']], s.model) + '</label>'
     + '<label class="field"><span>Fine serie dopo</span>' + sel('s-idle', [[5, '5 secondi fermo'], [7, '7 secondi fermo'], [10, '10 secondi fermo'], [15, '15 secondi fermo']], s.idle) + '</label></div>'
+    + '<div class="row"><label class="field"><span>Peso dei dischi</span>' + sel('s-kg', [['ask', 'Lo scelgo io prima di ogni serie'], ['plan', 'Uso quello del Quaderno (correggo nel recupero)']], s.kgMode) + '</label></div>'
     + '<h3>Dropbox: il ponte con il Quaderno</h3>'
     + (dbx.connected() ? '<p>Collegato. Il Trainer legge da Dropbox l’allenamento mandato dal Quaderno e ci scrive ogni serie; il Quaderno la importa da solo.</p><div class="row"><button class="b small" id="s-disc">Scollega Dropbox</button></div>'
       : '<p>Da fare una volta sola, dall’iPad:</p><ol class="steps"><li>Apri <a href="https://www.dropbox.com/developers/apps/create" target="_blank" rel="noopener" style="color:var(--yellow)">dropbox.com/developers/apps/create</a> e accedi.</li><li>Scegli <b>Scoped access</b> e <b>App folder</b>. Nome: <code>Gym Alert Angelo</code> (se è occupato, aggiungi un numero). Crea.</li><li>Nella scheda <b>Permissions</b> spunta <code>files.metadata.read</code>, <code>files.content.write</code> e <code>files.content.read</code>, poi <b>Submit</b>.</li><li>Nella scheda <b>Settings</b>, in <b>Redirect URIs</b> aggiungi <code>' + esc(location.origin + location.pathname) + '</code> e tocca <b>Add</b>.</li><li>La App key è già inserita qui sotto: tocca Collega e consenti l’accesso.</li></ol>'
@@ -417,6 +453,8 @@ document.addEventListener('change', e => {
   else if (t.id === 's-count') s.count = t.value === '1';
   else if (t.id === 's-cam') { s.cam = t.value; if (S.video) toast('Vale dal prossimo avvio'); }
   else if (t.id === 's-model') { s.model = t.value; if (S.landmarker) toast('Vale dal prossimo avvio'); }
+  else if (t.id === 's-kg') { s.kgMode = t.value; renderKgPanel(); }
+  else if (t.id === 'kg-in' || t.id === 'kgn-in') { setKg(curEx(), parseKg(t.value)); t.blur(); return; }
   else if (t.id === 's-idle') { s.idle = Number(t.value); if (S.tracker) S.tracker.o.idleEnd = s.idle; }
   else if (t.id === 'rest-ex' && S.lastSet) { const ex = exById(t.value); if (ex) { S.lastSet.exId = ex.id; S.lastSet.name = ex.n; S.lastSet.n = setsOf(ex.id).filter(x => x !== S.lastSet).length; S.qi = nextQi(0); armTracker(); persist(); toast('Serie spostata su ' + ex.n); } return; }
   else return;
@@ -433,6 +471,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.free) { setPlan(freePlan(b.dataset.free)); renderPlanBox(); $('#b-start').disabled = false; return; }
   if (b.dataset.rir != null && S.lastSet) { S.lastSet.rir = Number(b.dataset.rir); renderRir(S.lastSet); persist(); return; }
   if (id === 'kg-minus' || id === 'kg-plus') { const s = S.lastSet; if (!s) return; const st = (exById(s.exId) || {}).step || 1; s.kg = Math.max(0, (s.kg ?? 0) + (id === 'kg-plus' ? st : -st)); renderKg(s); persist(); return; }
+  if (b.dataset.kg || b.dataset.kgn) { const ex = curEx(); if (!hasKg(ex)) return; const v = curKg(ex) ?? 0; setKg(ex, v + Number(b.dataset.kg || b.dataset.kgn) * (ex.step || 1)); return; }
   if (id === 'b-ready') { closeRest(); return; }
   if (id === 'b-rest-plus' && S.rest) { S.rest.target += 15; S.rest.done = false; S.rest.warned = true; $('#rest-target').textContent = 'Obiettivo ' + clock(S.rest.target); return; }
   if (id === 'b-del-set' && S.lastSet) { S.session.sets = S.session.sets.filter(x => x !== S.lastSet); S.lastSet = null; S.qi = nextQi(0); armTracker(); persist(); closeRest(); toast('Serie annullata'); return; }
