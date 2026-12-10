@@ -369,19 +369,30 @@ function tickRest() {
 
 /* ---------- fotocamera e MediaPipe ---------- */
 const MP = '1.2.3';
+// prima i file di MediaPipe pubblicati insieme a KENSEI (stesso sito, niente CDN), poi le copie sui CDN
+const MP_BASES = [new URL('../vendor/mediapipe', import.meta.url).href.replace(/\/$/, ''), 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + MP, 'https://unpkg.com/@mediapipe/tasks-vision@' + MP];
+// un file che non si carica arriva come evento del browser, non come errore: lo trasformo in una frase
+function errText(e) {
+  if (e && typeof Event !== 'undefined' && e instanceof Event) return 'non riesco a caricare un file del tracciamento' + (e.target && e.target.src ? ' (' + e.target.src.split('/').slice(-1)[0] + ')' : '') + ': controlla la connessione e riprova';
+  return (e && (e.message || e.name)) || String(e);
+}
 async function loadPose(msg) {
   msg('Carico il tracciamento del corpo…');
-  let vision;
-  for (const base of ['https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + MP, 'https://unpkg.com/@mediapipe/tasks-vision@' + MP]) {
-    try { vision = await import(base + '/vision_bundle.mjs'); vision.base = base; break; } catch (e) {}
-  }
-  if (!vision) throw new Error('Non riesco a scaricare MediaPipe: controlla la connessione');
-  const files = await vision.FilesetResolver.forVisionTasks(vision.base + '/wasm');
+  let vision = null, base = null;
+  for (const b of MP_BASES) { try { vision = await import(b + '/vision_bundle.mjs'); base = b; break; } catch (e) {} }
+  if (!vision) throw new Error('non riesco a scaricare il motore del tracciamento: controlla la connessione');
   const model = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_' + S.settings.model + '/float16/latest/pose_landmarker_' + S.settings.model + '.task';
-  msg('Carico il modello (' + (S.settings.model === 'lite' ? 'leggero' : 'completo') + ')…');
   const opts = d => ({ baseOptions: { modelAssetPath: model, delegate: d }, runningMode: 'VIDEO', numPoses: 1, minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
-  try { return await vision.PoseLandmarker.createFromOptions(files, opts('GPU')); }
-  catch (e) { return await vision.PoseLandmarker.createFromOptions(files, opts('CPU')); }
+  let last = null;
+  for (const b of [base, ...MP_BASES.filter(x => x !== base)]) {
+    try {
+      const files = await vision.FilesetResolver.forVisionTasks(b + '/wasm');
+      msg('Carico il modello del corpo (' + (S.settings.model === 'lite' ? 'leggero' : 'completo') + ')…');
+      try { return await vision.PoseLandmarker.createFromOptions(files, opts('GPU')); }
+      catch (e) { last = last || e; return await vision.PoseLandmarker.createFromOptions(files, opts('CPU')); }
+    } catch (e) { last = last || e; }
+  }
+  throw new Error(errText(last));
 }
 async function startCamera() {
   const v = $('#video');
@@ -467,7 +478,7 @@ async function begin({ demo } = {}) {
     }
   } catch (e) {
     $('#b-start').disabled = false;
-    msg(e && e.name === 'NotAllowedError' ? 'Accesso alla fotocamera negato: in Impostazioni → Safari → Fotocamera scegli “Consenti”.' : 'Errore: ' + (e.message || e));
+    msg(e && e.name === 'NotAllowedError' ? 'Accesso alla fotocamera negato: in Impostazioni → Safari → Fotocamera scegli “Consenti”.' : 'Errore: ' + errText(e));
     return;
   }
   msg('');
