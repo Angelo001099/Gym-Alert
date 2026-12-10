@@ -22,10 +22,10 @@ const FREE = [['squat_bil', 'Squat con bilanciere'], ['rdl_bil', 'Stacco rumeno 
 
 /* ---------- stato ---------- */
 const S = {
-  settings: Object.assign({ voice: true, count: true, cam: 'user', model: 'full', idle: 7, kgMode: 'ask' }, store.get('settings', {})),
+  settings: Object.assign({ voice: true, count: true, cam: 'user', model: 'full', idle: 7, kgMode: 'ask', wuMode: 'guide' }, store.get('settings', {})),
   plan: null, queue: [], qi: 0, exIndex: [],
   session: null, tracker: null, phase: 'setup', adj: 0,
-  rest: null, lastSet: null, kgSel: null, landmarker: null, video: null, demo: null,
+  rest: null, lastSet: null, kgSel: null, mini: null, lastWarm: null, landmarker: null, video: null, demo: null,
   lastFrameT: 0, framingT: 0, spokenOnce: {}, sync: { state: 'off', at: null }
 };
 const saveSettings = () => store.set('settings', S.settings);
@@ -51,7 +51,7 @@ const restWords = s => { const m = Math.floor(s / 60), r = s % 60; return (m ? (
 /* ---------- piano ---------- */
 function exById(id) { return (S.plan && S.plan.ex || []).find(e => e.id === id) || null; }
 function setPlan(plan) {
-  S.plan = plan; S.queue = buildQueue(plan);
+  S.plan = plan; S.queue = buildQueue(plan, { warm: S.settings.wuMode !== 'skip' });
   S.exIndex = []; for (const q of S.queue) if (!S.exIndex.includes(q.exId)) S.exIndex.push(q.exId);
 }
 function freePlan(id) {
@@ -64,7 +64,7 @@ function renderPlanBox(msg) {
   const p = S.plan, old = p.key && p.key.date && p.key.date !== today();
   box.innerHTML = '<p><b style="font:800 26px var(--head)">' + esc(p.name) + '</b>' + (p.key && p.key.date ? ' <span class="muted">· ' + esc(new Date(p.key.date + 'T12:00').toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })) + '</span>' : '') + '</p>'
     + (old ? '<p class="err">È il piano di un altro giorno: aprendo il Quaderno su oggi arriva quello giusto.</p>' : '')
-    + '<ol>' + p.ex.map(e => '<li>' + esc(e.n) + ' <span class="muted">· ' + (e.topReps ? 'top set × ' + e.topReps + ', poi ' + (e.s - 1) + ' × ' + esc(rangeStr(e.r)) : e.s + ' × ' + esc(rangeStr(e.r))) + (e.kg && e.kg[0] != null ? ' · ' + fmt(e.kg[0]) + ' kg' : '') + ' · ' + esc(catalogFor(e.id, e.n).view || '') + '</span></li>').join('') + '</ol>';
+    + '<ol>' + p.ex.map(e => '<li>' + esc(e.n) + ' <span class="muted">· ' + (e.topReps ? 'top set × ' + e.topReps + ', poi ' + (e.s - 1) + ' × ' + esc(rangeStr(e.r)) : e.s + ' × ' + esc(rangeStr(e.r))) + (e.kg && e.kg[0] != null ? ' · ' + fmt(e.kg[0]) + ' kg' : '') + ' · ' + esc(catalogFor(e.id, e.n).view || '') + ((e.wu || []).length ? ' · ' + e.wu.length + (e.wu.length === 1 ? ' avvicinamento' : ' avvicinamenti') : '') + '</span></li>').join('') + '</ol>' + (p.gen ? '<p class="muted">Prima di tutto: riscaldamento generale di ' + (p.genMin || 5) + ' minuti.</p>' : '');
 }
 async function loadPlan(quiet) {
   let plan = null, msg = '';
@@ -84,21 +84,49 @@ function newSession() {
   const p = S.plan, key = Object.assign({ date: today() }, p.key || {});
   const saved = store.get('session', null);
   if (saved && saved.key && saved.key.date === key.date && saved.key.code === key.code && saved.key.program === key.program && !saved.finished) return saved;
-  return { v: 1, app: 'gym-alert', key, name: p.name, startedAt: new Date().toISOString(), updatedAt: null, finished: false, sets: [] };
+  return { v: 1, app: 'gym-alert', key, name: p.name, startedAt: new Date().toISOString(), updatedAt: null, finished: false, sets: [], warm: [], genDone: false, skipWu: [] };
 }
 const setsOf = exId => S.session.sets.filter(s => s.exId === exId);
 // prossimo elemento della coda non ancora fatto
+const warmOf = exId => (S.session.warm || []).filter(w => w.exId === exId);
+// un elemento della coda è fatto: avvicinamento registrato o saltato, serie di lavoro registrata;
+// gli avvicinamenti di un esercizio già iniziato non servono più
+function itemDone(q) {
+  const ss = S.session;
+  if (q.gen) return !!ss.genDone || ss.sets.length > 0 || (ss.warm || []).length > 0;
+  if (q.wu != null) return warmOf(q.exId).some(w => w.k === q.wu) || setsOf(q.exId).length > 0 || (ss.skipWu || []).includes(q.exId);
+  return setsOf(q.exId).length > q.set;
+}
 function nextQi(from = 0) {
-  const done = {}; for (const s of S.session.sets) done[s.exId] = (done[s.exId] || 0) + 1;
-  for (let i = 0; i < S.queue.length; i++) { const q = S.queue[(from + i) % S.queue.length]; if ((done[q.exId] || 0) <= q.set) return (from + i) % S.queue.length; }
+  for (let i = 0; i < S.queue.length; i++) { const j = (from + i) % S.queue.length; if (!itemDone(S.queue[j])) return j; }
   return -1;
 }
-function curEx() { const q = S.queue[S.qi]; return q ? exById(q.exId) : null; }
+const curItem = () => S.queue[S.qi] || null;
+function curEx() { const q = curItem(); return q && !q.gen ? exById(q.exId) : null; }
+const curWu = () => { const q = curItem(), ex = curEx(); return q && q.wu != null && ex && ex.wu ? ex.wu[q.wu] : null; };
+const isGen = () => { const q = curItem(); return !!(q && q.gen); };
+// esercizio da seguire con la fotocamera: durante il riscaldamento generale è il primo della coda dopo
+function trackEx() { if (!isGen()) return curEx(); const q = S.queue.find((x, j) => j > S.qi && !x.gen && !itemDone(x)); return q ? exById(q.exId) : null; }
 function armTracker() {
-  const ex = curEx(); if (!ex) { S.tracker = null; return; }
-  S.tracker = new SetTracker(ex, { idleEnd: S.settings.idle });
-  S.adj = 0; S.spokenOnce = {};
-  renderHud(); renderKgPanel(true);
+  const ex = trackEx(); S.adj = 0; S.spokenOnce = {};
+  if (isGen()) S.genT0 = now();
+  S.tracker = ex ? new SetTracker(ex, { idleEnd: S.settings.idle }) : null;
+  renderHud(); renderKgPanel(true); renderNote(); renderBar();
+}
+// testo a sinistra: riscaldamento generale, indicazione libera di avvicinamento
+function renderNote() {
+  const box = $('#notepanel'), q = curItem(), ex = curEx(); let title = '', txt = '';
+  if (q && q.gen) { title = 'Riscaldamento generale, ' + (S.plan.genMin || 5) + ' minuti'; txt = S.plan.gen; }
+  else if (q && q.wu != null) { const w = curWu(); title = 'Avvicinamento ' + (q.wu + 1) + ' di ' + ex.wu.length; txt = (w.kg != null ? w.label + ' × ' + w.reps : (ex.wuNote || w.label + ' × ' + w.reps)) + '. Non conta come serie di lavoro.'; }
+  else if (ex && ex.wuNote && !setsOf(ex.id).length && !warmOf(ex.id).length) { title = 'Avvicinamento'; txt = ex.wuNote + '. Fallo fuori dall’inquadratura, poi la prima serie.'; }
+  box.hidden = !txt || S.phase === 'setup' || S.phase === 'done'; if (box.hidden) return;
+  $('#note-title').textContent = title; $('#note-txt').textContent = txt;
+}
+function renderBar() {
+  const q = curItem(), b = $('#b-skip');
+  b.hidden = !(q && q.wu != null) && !S.mini;
+  b.textContent = S.mini ? 'Era una serie di lavoro' : 'Salta avvicinamenti';
+  $('#b-end').textContent = q && q.gen ? 'Riscaldamento fatto' : 'Fine serie';
 }
 function planKg(ex, n) { const k = ex.kg || []; return k[n] ?? k[k.length - 1] ?? null; }
 const NOKG = new Set(['plyo', 'bw', 'time']);
@@ -117,7 +145,7 @@ function curKg(ex) {
 function setKg(ex, v) { if (!ex) return; S.kgSel = { exId: ex.id, n: setsOf(ex.id).length, value: v == null || !Number.isFinite(v) ? null : roundKg(Math.max(0, v)) }; renderKgPanel(); renderHud(); if (S.rest) renderKgNext(); }
 function renderKgPanel(pulse) {
   const ex = curEx(), box = $('#kgpanel');
-  const show = S.phase !== 'setup' && S.phase !== 'done' && hasKg(ex) && S.settings.kgMode === 'ask';
+  const show = S.phase !== 'setup' && S.phase !== 'done' && hasKg(ex) && S.settings.kgMode === 'ask' && !curWu() && !isGen();
   box.hidden = !show; if (!show) return;
   const v = curKg(ex), p = planKg(ex, setsOf(ex.id).length), inp = $('#kg-in');
   if (document.activeElement !== inp) inp.value = v == null ? '' : String(v).replace('.', ',');
@@ -127,7 +155,7 @@ function renderKgPanel(pulse) {
 }
 function renderKgNext() {
   const ex = curEx(), inp = $('#kgn-in'); if (!inp) return;
-  const show = hasKg(ex); for (const el of [inp.parentElement, inp.parentElement.previousElementSibling, $('#kgn-note')]) el.hidden = !show;
+  const show = hasKg(ex) && !curWu(); for (const el of [inp.parentElement, inp.parentElement.previousElementSibling, $('#kgn-note')]) el.hidden = !show;
   if (!show) return;
   const v = curKg(ex), p = planKg(ex, setsOf(ex.id).length);
   if (document.activeElement !== inp) inp.value = v == null ? '' : String(v).replace('.', ',');
@@ -137,7 +165,8 @@ function renderKgNext() {
 const parseKg = s => { const v = parseFloat(String(s).replace(',', '.')); return Number.isFinite(v) ? v : null; };
 function recordSet(sum) {
   const ex = exById(sum.exId) || curEx(); const n = setsOf(ex.id).length;
-  const prev = S.session.sets[S.session.sets.length - 1];
+  const prevW = S.session.sets[S.session.sets.length - 1], lw = (S.session.warm || []).slice(-1)[0];
+  const prev = lw && (!prevW || lw.tEnd > prevW.tEnd) ? lw : prevW;
   const reps = Math.max(0, sum.reps + S.adj);
   const set = {
     id: uid(), exId: ex.id, name: ex.n, n, reps, partials: sum.partials, sides: sum.sides, kg: hasKg(ex) ? curKg(ex) : null, kgPlan: planKg(ex, n), rir: null, rirEst: sum.rirEst,
@@ -171,8 +200,22 @@ function renderSync() {
 
 /* ---------- interfaccia ---------- */
 function renderHud() {
-  const ex = curEx();
+  const ex = curEx(), q = curItem();
+  if (q && q.gen) {
+    $('#ex-name').textContent = 'Riscaldamento generale';
+    $('#ex-sub').innerHTML = '<span class="tag wu">' + (S.plan.genMin || 5) + ' minuti</span><span class="tag">poi: ' + esc((trackEx() || {}).n || '') + '</span>';
+    renderCount(); return;
+  }
   if (!ex) { $('#ex-name').textContent = 'Allenamento completato'; $('#ex-sub').innerHTML = ''; return; }
+  const w = curWu();
+  if (w) {
+    $('#ex-name').textContent = ex.n;
+    const t = ['<span class="tag wu">Avvicinamento ' + (q.wu + 1) + ' di ' + ex.wu.length + '</span>', '<span class="tag">' + w.reps + ' rip</span>'];
+    if (w.kg != null) t.push('<span class="tag">' + esc(w.label) + '</span>');
+    t.push('<span class="tag">non conta come serie</span>');
+    const cfg = catalogFor(ex.id, ex.n); if (cfg.view) t.push('<span class="tag">mettiti ' + esc(cfg.view) + '</span>');
+    $('#ex-sub').innerHTML = t.join(''); renderCount(); return;
+  }
   const n = setsOf(ex.id).length, cfg = catalogFor(ex.id, ex.n), kg = hasKg(ex) ? curKg(ex) : null;
   const target = ex.topReps && n === 0 ? String(ex.topReps) : rangeStr(ex.r);
   $('#ex-name').textContent = ex.n;
@@ -190,7 +233,7 @@ function renderCount(bump) {
   const base = tr ? (tr.cfg.side ? Math.max(...Object.values(tr.sideCounts()), 0) : tr.fam.oscillation ? Math.ceil(tr.reps.length / 2) : tr.reps.length) : 0;
   c.textContent = String(Math.max(0, base + S.adj));
   if (tr && tr.cfg.side) { const s = tr.sideCounts(); $('#count-lbl').textContent = 'sinistra ' + s.L + ' · destra ' + s.R; }
-  else $('#count-lbl').textContent = 'ripetizioni';
+  else $('#count-lbl').textContent = curWu() ? 'ripetizioni · avvicinamento' : 'ripetizioni';
   if (bump) { c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump'); }
 }
 function setState(text, cls = '') { const s = $('#state'); s.textContent = text; s.className = 'state ' + cls; }
@@ -207,6 +250,9 @@ function onEvents(evs, t) {
   for (const e of evs) {
     if (e.type === 'setStart') {
       if (S.phase === 'rest') closeRest(true);
+      if (S.mini) { S.mini = null; renderBar(); }
+      // hai iniziato a muoverti durante il riscaldamento generale: lo considero fatto
+      if (isGen()) { S.session.genDone = true; const tracked = S.tracker; S.qi = nextQi(S.qi); renderHud(); renderNote(); renderBar(); renderKgPanel(); S.tracker = tracked; persist(); }
       S.phase = 'set'; setState('Serie in corso', 'go'); $('#frame-msg').hidden = true;
     }
     if (e.type === 'rep') {
@@ -214,6 +260,8 @@ function onEvents(evs, t) {
       const n = Number($('#count').textContent);
       const ex = curEx(); let say = S.settings.count ? (n <= 10 ? NUM[n] : String(n)) : '';
       if (e.cue) say = (say ? say + '. ' : '') + e.cue;
+      const w = curWu();
+      if (w) { if (n === w.reps) say += '. Basta così'; speak(say, true); continue; }
       // in cima al range, o velocità crollata su un fondamentale da non portare a cedimento
       if (ex && !S.spokenOnce.top) {
         const top = ex.topReps && setsOf(ex.id).length === 0 ? ex.topReps : ex.r && ex.r[1];
@@ -228,6 +276,8 @@ function onEvents(evs, t) {
   }
 }
 function endSet(sum, t) {
+  if (curWu()) { endWarm(sum, t); return; }
+  if (isGen()) { S.session.genDone = true; S.qi = nextQi(S.qi); }
   const ex = curEx(); const set = recordSet(sum);
   S.phase = 'rest';
   // prossimo esercizio della coda
@@ -243,6 +293,42 @@ function endSet(sum, t) {
   openRest(set, restSec, t);
 }
 
+/* ---------- avvicinamenti: recupero breve, niente serie nel Quaderno ---------- */
+function describe(q) {
+  if (!q) return '';
+  const ex = exById(q.exId); if (!ex) return '';
+  if (q.wu != null) { const w = ex.wu[q.wu]; return 'avvicinamento ' + (q.wu + 1) + ': ' + (w.kg != null ? (w.kg === 0 ? w.label : String(w.kg).replace('.', ',') + ' chili') : w.label) + ' per ' + w.reps; }
+  const kg = hasKg(ex) ? curKgOf(ex) : null;
+  return 'serie di lavoro di ' + ex.n + (kg != null ? ', ' + String(kg).replace('.', ',') + ' chili' : '');
+}
+function curKgOf(ex) { return S.kgSel && S.kgSel.exId === ex.id && S.kgSel.n === setsOf(ex.id).length ? S.kgSel.value : defaultKg(ex, setsOf(ex.id).length); }
+function endWarm(sum, t) {
+  const q = curItem(), ex = curEx(), w = curWu();
+  const rec = { exId: ex.id, k: q.wu, label: w.label, kg: w.kg, reps: Math.max(0, sum.reps + S.adj), tEnd: iso(sum.tEnd ?? now()), score: sum.score, faults: (sum.faults || []).map(f => f.k) };
+  (S.session.warm = S.session.warm || []).push(rec); S.lastWarm = { rec, sum }; persist();
+  S.qi = nextQi(S.qi);
+  if (S.qi < 0) { finish(); return; }
+  const nq = curItem(), toWork = nq && nq.wu == null && !nq.gen;
+  // tra un avvicinamento e l'altro il tempo di cambiare i dischi; prima della serie pesante 1-2 minuti
+  const target = toWork ? 90 : 45;
+  armTracker();
+  S.mini = { t0: t, target, done: false }; S.phase = 'ready'; renderBar();
+  const f = (sum.faults || [])[0];
+  speak('Avvicinamento fatto.' + (f ? ' Attento: ' + f.cue + '.' : '') + ' Prossimo: ' + describe(nq) + '. Recupero ' + restWords(target) + '.', true);
+}
+function tickMini() {
+  const m = S.mini; if (!m) return;
+  const left = m.target - (now() - m.t0);
+  setState((left >= 0 ? 'Recupero ' + clock(left) : 'Recupero finito') + ' · poi ' + describe(curItem()), 'rest');
+  if (left <= 0 && !m.done) { m.done = true; beep(880, 0.4); speak('Via: ' + describe(curItem())); }
+}
+function tickGen() {
+  if (!isGen() || S.genT0 == null) return;
+  const el = now() - S.genT0, tot = (S.plan.genMin || 5) * 60;
+  setState('Riscaldamento ' + clock(el) + ' di ' + clock(tot), el < tot ? 'go' : 'rest');
+  if (el >= tot && !S.spokenOnce.gen) { S.spokenOnce.gen = true; beep(880, 0.4); speak('Cinque minuti: quando sei pronto tocca Riscaldamento fatto, o inizia direttamente'); }
+}
+
 /* ---------- recupero ---------- */
 function openRest(set, sec, t) {
   S.rest = { t0: t, target: sec, warned: false, done: false, set };
@@ -256,7 +342,8 @@ function openRest(set, sec, t) {
   renderRir(set);
   renderKg(set); renderKgNext();
   const sel = $('#rest-ex'); sel.innerHTML = (S.plan.ex || []).map(e => '<option value="' + esc(e.id) + '"' + (e.id === set.exId ? ' selected' : '') + '>' + esc(e.n) + '</option>').join('');
-  const nx = curEx();
+  const nx = curEx(), nq = curItem();
+  if (nq && nq.wu != null) { $('#next-line').textContent = nx.n + ' · ' + describe(nq) + ' · mettiti ' + (catalogFor(nx.id, nx.n).view || 'di lato'); setState('Recupero', 'rest'); return; }
   $('#next-line').textContent = nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) + ' di ' + nx.s + ' · ' + (nx.topReps && !setsOf(nx.id).length ? nx.topReps : rangeStr(nx.r)) + ' rip' + (hasKg(nx) && curKg(nx) != null ? ' · ' + fmt(curKg(nx)) + ' kg' : '') + ' · mettiti ' + (catalogFor(nx.id, nx.n).view || 'di lato') : '';
   setState('Recupero', 'rest');
 }
@@ -277,7 +364,7 @@ function tickRest() {
   $('#rest-time').textContent = left >= 0 ? clock(left) : '+' + clock(-left);
   $('#rest-time').style.color = left < 0 ? 'var(--yellow)' : '';
   if (left <= 10 && !r.warned && r.target > 20) { r.warned = true; speak('Dieci secondi'); beep(660); }
-  if (left <= 0 && !r.done) { r.done = true; const nx = curEx(); beep(880, 0.4); speak('Via: ' + (nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) : 'prossima serie')); }
+  if (left <= 0 && !r.done) { r.done = true; const nx = curEx(), nq = curItem(); beep(880, 0.4); speak('Via: ' + (nq && nq.wu != null ? nx.n + ', ' + describe(nq) : nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) : 'prossima serie')); }
 }
 
 /* ---------- fotocamera e MediaPipe ---------- */
@@ -347,7 +434,7 @@ function loop() {
   requestAnimationFrame(loop);
   const t = now();
   $('#clock').textContent = S.session ? clock((Date.now() - new Date(S.session.startedAt)) / 1000) : '0:00';
-  tickRest();
+  tickRest(); tickMini(); tickGen();
   let w = null, img = null;
   if (S.demo) { const f = S.demo.next(t); if (!f) return; w = f.w; img = f.img; }
   else if (S.landmarker && S.video && S.video.readyState >= 2) {
@@ -361,7 +448,7 @@ function loop() {
   if (t - S.framingT > 0.6 && S.phase !== 'set') {
     S.framingT = t; const fr = framing(img), m = $('#frame-msg');
     if (!fr.ok && !S.rest) { m.textContent = fr.msg; m.hidden = false; if (!S.spokenOnce.frame) { S.spokenOnce.frame = true; speak(fr.msg); } }
-    else { m.hidden = true; if (S.phase === 'ready') setState('Pronto: inizia quando vuoi'); }
+    else { m.hidden = true; if (S.phase === 'ready' && !S.mini && !isGen()) setState('Pronto: inizia quando vuoi'); }
   }
 }
 
@@ -385,12 +472,14 @@ async function begin({ demo } = {}) {
   }
   msg('');
   S.session = newSession();
+  S.session.warm = S.session.warm || []; S.session.skipWu = S.session.skipWu || [];
   S.qi = Math.max(0, nextQi(0));
-  armTracker(); S.phase = 'ready';
+  S.phase = 'ready'; armTracker();
   $('#sh-start').hidden = true; $('#bar').hidden = false;
   keepAwake(); renderSync(); setState('Pronto: inizia quando vuoi'); renderKgPanel(true);
-  const ex = curEx(), k0 = hasKg(ex) && S.settings.kgMode === 'ask' && curKg(ex) != null ? '. Peso: ' + String(curKg(ex)).replace('.', ',') + ' chili, cambialo a sinistra se ne metti un altro' : '';
-  speak('Si parte. ' + (ex ? ex.n + ', mettiti ' + (catalogFor(ex.id, ex.n).view || 'di lato') + k0 + '. Inizia quando vuoi' : ''), true);
+  const ex = curEx(), k0 = hasKg(ex) && S.settings.kgMode === 'ask' && curKg(ex) != null && !curWu() ? '. Peso: ' + String(curKg(ex)).replace('.', ',') + ' chili, cambialo a sinistra se ne metti un altro' : '';
+  if (isGen()) speak('Si parte con il riscaldamento generale: ' + (S.plan.genMin || 5) + ' minuti. Le istruzioni sono a sinistra', true);
+  else speak('Si parte. ' + (ex ? ex.n + ', ' + (curWu() ? describe(curItem()) + ', ' : '') + 'mettiti ' + (catalogFor(ex.id, ex.n).view || 'di lato') + k0 + '. Inizia quando vuoi' : ''), true);
   requestAnimationFrame(loop);
   if (dbx.connected()) syncNow();
 }
@@ -405,13 +494,13 @@ function makeDemo(m) {
   };
   return {
     next(t) {
-      const ex = curEx(); if (!ex) return null;
-      const f = catalogFor(ex.id, ex.n).f, k = ex.id + ':' + setsOf(ex.id).length;
+      const ex = S.tracker && S.tracker.ex; if (!ex) return null;
+      const w = curWu(), f = catalogFor(ex.id, ex.n).f, k = S.qi + ':' + S.session.sets.length + ':' + (S.session.warm || []).length;
       if (k !== key || i >= buf.length) {
         if (k === key && i >= buf.length) { const last = buf[buf.length - 1]; return last; }
         key = k; i = 0; t0 = t;
         const map = maps[f] || maps.knee;
-        buf = m.series({ reps: Math.round((ex.r ? (ex.r[0] + ex.r[1]) / 2 : 8)), prof: { a: 1.6, p: 0.2, c: 1, rest: 0.5 }, map, fps, before: 6, after: 10, jitter: 0.003 });
+        buf = m.series({ reps: w ? w.reps : Math.round((ex.r ? (ex.r[0] + ex.r[1]) / 2 : 8)), prof: { a: 1.6, p: 0.2, c: 1, rest: 0.5 }, map, fps, before: 6, after: 10, jitter: 0.003 });
       }
       while (i < buf.length - 1 && buf[i].t < t - t0) i++;
       return buf[i];
@@ -421,7 +510,7 @@ function makeDemo(m) {
 
 function finish() {
   S.phase = 'done'; S.session.finished = true; persist(); syncNow();
-  $('#sh-rest').hidden = true; $('#sh-menu').hidden = true; $('#sh-done').hidden = false; $('#bar').hidden = true; $('#kgpanel').hidden = true;
+  $('#sh-rest').hidden = true; $('#sh-menu').hidden = true; $('#sh-done').hidden = false; $('#bar').hidden = true; $('#kgpanel').hidden = true; $('#notepanel').hidden = true;
   const sets = S.session.sets;
   const tot = sets.reduce((a, s) => a + (s.reps || 0), 0), sc = sets.filter(s => s.score != null);
   const rests = sets.map(s => s.rest).filter(x => x != null);
@@ -440,6 +529,7 @@ function settingsHtml() {
     + '<div class="row"><label class="field"><span>Fotocamera</span>' + sel('s-cam', [['user', 'Frontale (ti vedi)'], ['environment', 'Posteriore (più nitida)']], s.cam) + '</label>'
     + '<label class="field"><span>Modello</span>' + sel('s-model', [['full', 'Completo (più preciso)'], ['lite', 'Leggero (più veloce)']], s.model) + '</label>'
     + '<label class="field"><span>Fine serie dopo</span>' + sel('s-idle', [[5, '5 secondi fermo'], [7, '7 secondi fermo'], [10, '10 secondi fermo'], [15, '15 secondi fermo']], s.idle) + '</label></div>'
+    + '<div class="row"><label class="field"><span>Riscaldamento e avvicinamenti</span>' + sel('s-wu', [['guide', 'Guidali tu (non contano come serie)'], ['skip', 'Li faccio da solo, fuori dall’inquadratura']], s.wuMode) + '</label></div>'
     + '<div class="row"><label class="field"><span>Peso dei dischi</span>' + sel('s-kg', [['ask', 'Lo scelgo io prima di ogni serie'], ['plan', 'Uso quello del Quaderno (correggo nel recupero)']], s.kgMode) + '</label></div>'
     + '<h3>Dropbox: il ponte con il Quaderno</h3>'
     + (dbx.connected() ? '<p>Collegato. Il Trainer legge da Dropbox l’allenamento mandato dal Quaderno e ci scrive ogni serie; il Quaderno la importa da solo.</p><div class="row"><button class="b small" id="s-disc">Scollega Dropbox</button></div>'
@@ -454,6 +544,7 @@ document.addEventListener('change', e => {
   else if (t.id === 's-cam') { s.cam = t.value; if (S.video) toast('Vale dal prossimo avvio'); }
   else if (t.id === 's-model') { s.model = t.value; if (S.landmarker) toast('Vale dal prossimo avvio'); }
   else if (t.id === 's-kg') { s.kgMode = t.value; renderKgPanel(); }
+  else if (t.id === 's-wu') { s.wuMode = t.value; if (S.plan) { setPlan(S.plan); if (S.session) { S.qi = Math.max(0, nextQi(0)); armTracker(); } } }
   else if (t.id === 'kg-in' || t.id === 'kgn-in') { setKg(curEx(), parseKg(t.value)); t.blur(); return; }
   else if (t.id === 's-idle') { s.idle = Number(t.value); if (S.tracker) S.tracker.o.idleEnd = s.idle; }
   else if (t.id === 'rest-ex' && S.lastSet) { const ex = exById(t.value); if (ex) { S.lastSet.exId = ex.id; S.lastSet.name = ex.n; S.lastSet.n = setsOf(ex.id).filter(x => x !== S.lastSet).length; S.qi = nextQi(0); armTracker(); persist(); toast('Serie spostata su ' + ex.n); } return; }
@@ -479,6 +570,21 @@ document.addEventListener('click', async e => {
     if (S.phase === 'rest' && S.lastSet) { S.lastSet.reps = Math.max(0, S.lastSet.reps + (id === 'b-plus' ? 1 : -1)); S.lastSet.manualAdj = (S.lastSet.manualAdj || 0) + (id === 'b-plus' ? 1 : -1); persist(); openRest(S.lastSet, S.rest ? S.rest.target : 90, S.rest ? S.rest.t0 : now()); return; }
     S.adj += id === 'b-plus' ? 1 : -1; renderCount(true); return;
   }
+  if (id === 'b-skip') {
+    if (S.mini && S.lastWarm) {
+      // l'ultima serie contata come avvicinamento era di lavoro: la sposto tra le serie vere
+      const { rec, sum } = S.lastWarm; S.session.warm = S.session.warm.filter(x => x !== rec);
+      const back = S.queue.findIndex(q => q.exId === rec.exId && q.wu == null && !itemDone(q));
+      if (!S.session.skipWu.includes(rec.exId)) S.session.skipWu.push(rec.exId);
+      S.mini = null; S.lastWarm = null; S.qi = back >= 0 ? back : S.qi; S.adj = 0;
+      endSet(Object.assign({}, sum, { exId: rec.exId }), now()); toast('Spostata tra le serie di lavoro'); return;
+    }
+    const q = curItem(); if (!q) return;
+    if (q.gen) S.session.genDone = true; else if (q.wu != null && !S.session.skipWu.includes(q.exId)) S.session.skipWu.push(q.exId);
+    persist(); S.mini = null; S.qi = nextQi(S.qi); if (S.qi < 0) { finish(); return; } armTracker(); setState('Pronto: inizia quando vuoi');
+    speak('Ok. ' + describe(curItem()) + (curEx() ? ', mettiti ' + (catalogFor(curEx().id, curEx().n).view || 'di lato') : ''), true); return;
+  }
+  if (id === 'b-end' && isGen()) { $('#b-skip').click(); return; }
   if (id === 'b-end') {
     if (!S.tracker) return;
     const t = now();
@@ -494,9 +600,10 @@ document.addEventListener('click', async e => {
   if (id === 'b-next' || id === 'b-prev') {
     const ex = curEx(); let i = S.exIndex.indexOf(ex ? ex.id : null); i = (i + (id === 'b-next' ? 1 : -1) + S.exIndex.length) % S.exIndex.length;
     const target = S.exIndex[i], done = setsOf(target).length;
-    let qi = S.queue.findIndex(q => q.exId === target && q.set >= done); if (qi < 0) qi = S.queue.findIndex(q => q.exId === target);
+    let qi = S.queue.findIndex(q => q.exId === target && !itemDone(q)); if (qi < 0) qi = S.queue.findIndex(q => q.exId === target && q.wu == null && q.set >= done); if (qi < 0) qi = S.queue.findIndex(q => q.exId === target && q.wu == null);
+    S.mini = null;
     S.qi = qi; armTracker(); if (S.phase === 'rest' && S.rest) openRest(S.rest.set, S.rest.target, S.rest.t0);
-    speak(curEx().n + ', mettiti ' + (catalogFor(curEx().id, curEx().n).view || 'di lato'), true); return;
+    speak(curEx().n + ', ' + describe(curItem()) + ', mettiti ' + (catalogFor(curEx().id, curEx().n).view || 'di lato'), true); return;
   }
   if (id === 'b-voice') { S.settings.voice = !S.settings.voice; saveSettings(); b.setAttribute('aria-pressed', String(S.settings.voice)); if (!S.settings.voice) speechSynthesis.cancel(); return; }
   if (id === 'b-menu') { renderMenu(); $('#sh-menu').hidden = false; return; }

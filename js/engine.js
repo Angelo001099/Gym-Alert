@@ -529,15 +529,20 @@ export function framing(img) {
 }
 
 /* ---------- coda degli esercizi: ordine del piano, superserie alternate ---------- */
-export function buildQueue(plan) {
-  const out = [], ex = plan.ex || [];
+// riscaldamento generale in testa, poi per ogni esercizio i suoi avvicinamenti prima delle serie di lavoro
+// (in superserie: gli avvicinamenti di entrambi, poi le serie alternate)
+export function buildQueue(plan, opts = {}) {
+  const warm = opts.warm !== false, out = [], ex = plan.ex || [];
+  const wu = e => { if (warm) (e.wu || []).forEach((w, k) => out.push({ exId: e.id, wu: k })); };
+  if (warm && plan.gen) out.push({ gen: true });
   for (let i = 0; i < ex.length; i++) {
     const a = ex[i];
     if (a.ss === 1 && ex[i + 1] && ex[i + 1].ss === 2) {
       const b = ex[i + 1], n = Math.max(a.s, b.s);
+      wu(a); wu(b);
       for (let k = 0; k < n; k++) { if (k < a.s) out.push({ exId: a.id, set: k, ss: true }); if (k < b.s) out.push({ exId: b.id, set: k, ss: true }); }
       i++;
-    } else for (let k = 0; k < a.s; k++) out.push({ exId: a.id, set: k });
+    } else { wu(a); for (let k = 0; k < a.s; k++) out.push({ exId: a.id, set: k }); }
   }
   return out;
 }

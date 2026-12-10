@@ -114,6 +114,13 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .kgin{width:118px;min-height:58px;border:0;border-radius:10px;background:var(--floor2);text-align:center;font:800 40px/1 var(--head);color:var(--chalk);-webkit-user-select:text;user-select:text}
 .kgnote{font-size:14px;color:var(--dim);max-width:270px}
 </style>
+<style>
+.notepanel{position:fixed;left:calc(var(--sal) + 20px);top:clamp(150px,24vh,220px);max-width:min(430px,44vw);background:rgba(28,32,35,.92);border-radius:14px;padding:12px 16px;border-left:6px solid var(--blue)}
+.notepanel b{display:block;font:800 22px/1.1 var(--head);margin-bottom:6px}
+.notepanel p{margin:0;font-size:17px;line-height:1.4}
+.tag.wu{background:var(--blue)}
+</style>
+<section class="notepanel" id="notepanel" hidden aria-live="polite"><b id="note-title"></b><p id="note-txt"></p></section>
 <section class="kgpanel" id="kgpanel" hidden aria-label="Peso di questa serie">
   <span class="lbl" id="kg-lbl">Peso di questa serie</span>
   <div class="kgrow"><button class="b" data-kg="-1" aria-label="Meno peso">−</button><input class="kgin" id="kg-in" inputmode="decimal" autocomplete="off" aria-label="Peso"><button class="b" data-kg="1" aria-label="Più peso">+</button></div>
@@ -136,6 +143,7 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
   <button class="b" id="b-minus" aria-label="Togli una ripetizione">−1</button>
   <button class="b" id="b-plus" aria-label="Aggiungi una ripetizione">+1</button>
   <button class="b red" id="b-end">Fine serie</button>
+  <button class="b yellow small" id="b-skip" hidden>Salta avvicinamenti</button>
   <span class="sp"></span>
   <button class="b small" id="b-voice" aria-pressed="true">Voce</button>
   <button class="b small" id="b-menu">Menu</button>
