@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#1C2023">
+<title>Gym Alert</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: un allenatore in sala, diretto, leggibile da tre metri
+   IDEA: il tabellone di una gara di sollevamento: numeri enormi, colori dei dischi
+   PICTURE: tu nel video con lo scheletro sopra, il contatore come un tabellone
+   COLOUR and TYPE: pavimento in gomma grafite, gesso bianco, rosso del disco da 25 kg, giallo del 15, verde del 10; Barlow Condensed
+   LAYOUT: video a tutto schermo, contatore a destra, comandi grandi in basso */
+:root{--floor:#1C2023;--floor2:#262B2F;--chalk:#F4F1EA;--dim:#A9B0B4;--red:#E5312B;--yellow:#F2C230;--green:#3FA45B;--blue:#2F6FD6;
+  --head:"Barlow Condensed","Arial Narrow",system-ui,sans-serif;--body:"Barlow",system-ui,-apple-system,sans-serif;
+  --sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);--sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--floor);color:var(--chalk);font:17px/1.4 var(--body);overflow:hidden;-webkit-text-size-adjust:100%;-webkit-user-select:none;user-select:none}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;-webkit-tap-highlight-color:transparent}
+:focus-visible{outline:3px solid var(--yellow);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#stage{position:fixed;inset:0;background:#0F1214;overflow:hidden}
+#video,#overlay{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.mirror{transform:scaleX(-1)}
+#shade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(15,18,20,.82) 0,rgba(15,18,20,0) 26%,rgba(15,18,20,0) 62%,rgba(15,18,20,.88) 100%)}
+</style>
+<div id="stage" aria-hidden="true">
+  <video id="video" class="mirror" playsinline muted></video>
+  <canvas id="overlay" class="mirror"></canvas>
+  <div id="shade"></div>
+</div>
+
+<style>
+.hud{position:fixed;left:0;right:0;top:0;padding:calc(var(--sat) + 14px) calc(var(--sar) + 20px) 0 calc(var(--sal) + 20px);display:flex;gap:16px;align-items:flex-start;pointer-events:none}
+.hud .ex{flex:1}
+.ex-name{font:800 clamp(30px,4.4vw,46px)/1.02 var(--head);margin:0;text-wrap:balance;text-shadow:0 2px 12px rgba(0,0,0,.5)}
+.ex-sub{display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:8px}
+.tag{font:700 18px/1 var(--head);padding:6px 10px;border-radius:6px;background:rgba(28,32,35,.78);white-space:nowrap}
+.tag.set{background:var(--red)}
+.chips{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.chip{font:600 14px/1 var(--body);padding:7px 10px;border-radius:999px;background:rgba(28,32,35,.8);white-space:nowrap}
+.chip.ok{color:#9BE0AE}.chip.bad{color:#FFB4A8}
+</style>
+<header class="hud">
+  <div class="ex">
+    <h1 class="ex-name" id="ex-name">Gym Alert</h1>
+    <div class="ex-sub" id="ex-sub"></div>
+  </div>
+  <div class="chips">
+    <span class="chip" id="clock">0:00</span>
+    <span class="chip" id="sync-chip">Quaderno: non collegato</span>
+  </div>
+</header>
+
+<style>
+.board{position:fixed;right:calc(var(--sar) + 20px);top:50%;transform:translateY(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}
+.ring{position:relative;width:clamp(180px,24vw,280px);aspect-ratio:1}
+.ring svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
+.ring .trk{fill:none;stroke:rgba(244,241,234,.18);stroke-width:10}
+.ring .pos{fill:none;stroke:var(--yellow);stroke-width:10;stroke-linecap:round;transition:stroke-dashoffset .08s linear}
+.count{position:absolute;inset:0;display:grid;place-items:center;font:800 clamp(110px,15vw,180px)/1 var(--head);text-shadow:0 4px 24px rgba(0,0,0,.55)}
+.count.bump{animation:bump .35s ease-out}
+@keyframes bump{0%{transform:scale(1.18);color:var(--yellow)}100%{transform:scale(1)}}
+.count-lbl{font:700 22px/1 var(--head);color:var(--dim)}
+.state{font:700 20px/1.1 var(--head);padding:8px 14px;border-radius:8px;background:rgba(28,32,35,.82);text-align:center;max-width:300px}
+.state.go{background:var(--green)}.state.rest{background:var(--blue)}.state.warn{background:var(--red)}
+</style>
+<section class="board" aria-live="polite">
+  <div class="ring">
+    <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="trk" cx="60" cy="60" r="52"/><circle class="pos" id="pos" cx="60" cy="60" r="52" stroke-dasharray="326.7" stroke-dashoffset="326.7"/></svg>
+    <div class="count" id="count">0</div>
+  </div>
+  <div class="count-lbl" id="count-lbl">ripetizioni</div>
+  <div class="state" id="state">In attesa</div>
+</section>
+
+<style>
+.lastrep{position:fixed;left:calc(var(--sal) + 20px);bottom:calc(var(--sab) + 104px);max-width:min(460px,52vw);pointer-events:none}
+.lr-row{display:flex;gap:8px;flex-wrap:wrap}
+.lr-k{font:700 20px/1 var(--head);padding:7px 10px;border-radius:6px;background:rgba(28,32,35,.82);white-space:nowrap}
+.lr-k b{font-size:26px}
+.fault{margin-top:8px;font:700 26px/1.1 var(--head);padding:8px 12px;border-radius:8px;background:var(--red);display:inline-block}
+.fault.warn{background:var(--yellow);color:#1C2023}
+.frame-msg{position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);font:800 32px/1.1 var(--head);background:rgba(229,49,43,.92);padding:14px 20px;border-radius:12px;text-align:center;max-width:80vw}
+</style>
+<section class="lastrep" id="lastrep" hidden>
+  <div class="lr-row" id="lr-row"></div>
+  <div id="lr-fault"></div>
+</section>
+<div class="frame-msg" id="frame-msg" hidden></div>
+
+<style>
+.bar{position:fixed;left:0;right:0;bottom:0;padding:12px calc(var(--sar) + 16px) calc(var(--sab) + 14px) calc(var(--sal) + 16px);display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
+.b{min-height:64px;min-width:64px;padding:0 18px;border:0;border-radius:12px;background:rgba(38,43,47,.92);font:700 22px/1 var(--head);color:var(--chalk)}
+.b:active{transform:scale(.97)}
+.b.red{background:var(--red)}.b.yellow{background:var(--yellow);color:#1C2023}.b.green{background:var(--green)}
+.b.small{min-height:52px;font-size:19px}
+.b[aria-pressed="false"]{opacity:.55}
+.sp{flex:1 1 0;max-width:40px}
+</style>
+<nav class="bar" id="bar" hidden aria-label="Comandi">
+  <button class="b" id="b-prev" aria-label="Esercizio precedente">‹ Esercizio</button>
+  <button class="b" id="b-next" aria-label="Esercizio successivo">Esercizio ›</button>
+  <span class="sp"></span>
+  <button class="b" id="b-minus" aria-label="Togli una ripetizione">−1</button>
+  <button class="b" id="b-plus" aria-label="Aggiungi una ripetizione">+1</button>
+  <button class="b red" id="b-end">Fine serie</button>
+  <span class="sp"></span>
+  <button class="b small" id="b-voice" aria-pressed="true">Voce</button>
+  <button class="b small" id="b-menu">Menu</button>
+</nav>
+
+<style>
+.sheet{position:fixed;inset:0;display:grid;place-items:center;padding:calc(var(--sat) + 20px) calc(var(--sar) + 20px) calc(var(--sab) + 20px) calc(var(--sal) + 20px);background:rgba(15,18,20,.66);overflow:auto}
+.card{width:min(760px,100%);background:var(--floor);border-radius:18px;padding:26px;box-shadow:0 20px 60px rgba(0,0,0,.5);border-top:8px solid var(--red);max-height:100%;overflow:auto;-webkit-user-select:text;user-select:text}
+.card h2{font:800 40px/1.05 var(--head);margin:0 0 6px}
+.card h3{font:700 24px/1.1 var(--head);margin:22px 0 8px}
+.card p{margin:6px 0}
+.muted{color:var(--dim)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px}
+.field{display:flex;flex-direction:column;gap:4px;flex:1 1 220px}
+.field span{font-size:14px;color:var(--dim)}
+.field input,.field select{min-height:48px;border-radius:10px;border:2px solid #3A4146;background:var(--floor2);padding:0 12px;font-size:17px}
+.plan{border-radius:12px;background:var(--floor2);padding:14px 16px;margin-top:10px}
+.plan ol{margin:8px 0 0;padding-left:22px}
+.plan li{margin:3px 0}
+.steps{margin:6px 0 0;padding-left:22px}.steps li{margin:6px 0}
+code{background:#0F1214;padding:2px 6px;border-radius:5px;overflow-wrap:anywhere}
+.big-time{font:800 clamp(96px,16vw,170px)/1 var(--head);text-align:center;margin:4px 0}
+.rir{display:flex;gap:8px;flex-wrap:wrap}
+.rir button{min-width:58px;min-height:54px;border-radius:10px;border:2px solid #3A4146;background:var(--floor2);font:800 24px var(--head)}
+.rir button[aria-pressed="true"]{background:var(--yellow);color:#1C2023;border-color:var(--yellow)}
+.kg{display:flex;align-items:center;gap:10px}
+.kg output{font:800 40px var(--head);min-width:110px;text-align:center}
+.sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-top:8px}
+.sum div{background:var(--floor2);border-radius:10px;padding:10px 12px}
+.sum b{display:block;font:800 34px/1 var(--head)}
+.sum span{font-size:14px;color:var(--dim)}
+.flist{margin:8px 0 0;padding-left:20px}
+.err{color:#FFB4A8}
+table{width:100%;border-collapse:collapse;font-size:16px;margin-top:8px}
+td,th{padding:7px 8px 7px 0;border-bottom:1px solid #353B40;text-align:left;white-space:nowrap}
+th{font-size:13px;color:var(--dim);font-weight:600}
+td.n{font:700 20px var(--head);text-align:right}
+.scroll{overflow-x:auto}
+</style>
+
+<!-- avvio -->
+<section class="sheet" id="sh-start">
+  <div class="card">
+    <h2>Gym Alert</h2>
+    <p class="muted">Il tuo allenatore in sala: conta le ripetizioni, misura discesa e recupero, ti corregge a voce e aggiorna il Quaderno.</p>
+    <div class="plan" id="plan-box"><p class="muted">Cerco l’allenamento di oggi…</p></div>
+    <div class="row">
+      <button class="b red" id="b-start" disabled>Inizia l’allenamento</button>
+      <button class="b" id="b-free">Allenamento libero</button>
+      <button class="b small" id="b-demo">Prova senza fotocamera</button>
+    </div>
+    <p class="muted" id="load-msg"></p>
+    <h3>Come posizionare l’iPad</h3>
+    <p>Appoggialo in orizzontale a 2–3 metri, all’altezza del bacino, con tutto il corpo dentro l’inquadratura dalla testa ai piedi. Per ogni esercizio il Trainer ti dice se metterti di lato o di fronte.</p>
+    <details><summary><b>Impostazioni e collegamento con il Quaderno</b></summary>
+      <div id="settings"></div>
+    </details>
+  </div>
+</section>
+
+<!-- recupero -->
+<section class="sheet" id="sh-rest" hidden>
+  <div class="card">
+    <h2 id="rest-title">Recupero</h2>
+    <div class="big-time" id="rest-time">0:00</div>
+    <p class="muted" id="rest-target" style="text-align:center"></p>
+    <p style="text-align:center;font:700 22px/1.2 var(--head)"><span class="muted">Prossimo:</span> <span id="next-line"></span></p>
+    <div class="row" style="justify-content:center"><button class="b green" id="b-ready">Sono pronto</button><button class="b small" id="b-rest-plus">+15"</button><button class="b small" id="b-del-set">Annulla questa serie</button></div>
+    <p class="muted" style="text-align:center">Puoi anche iniziare la serie e basta: il Trainer se ne accorge da solo.</p>
+    <div class="sum" id="rest-sum"></div>
+    <div id="rest-faults"></div>
+    <h3>Quante ripetizioni avevi ancora in canna?</h3>
+    <div class="rir" id="rest-rir"></div>
+    <p class="muted" id="rir-note"></p>
+    <h3>Carico usato</h3>
+    <div class="kg"><button class="b" id="kg-minus" aria-label="Meno carico">−</button><output id="kg-out">–</output><button class="b" id="kg-plus" aria-label="Più carico">+</button><span class="muted" id="kg-unit"></span></div>
+    <div class="row">
+      <label class="field"><span>Questa serie era di</span><select id="rest-ex"></select></label>
+    </div>
+  </div>
+</section>
+
+<!-- fine -->
+<section class="sheet" id="sh-done" hidden>
+  <div class="card">
+    <h2>Allenamento finito</h2>
+    <p class="muted" id="done-sync"></p>
+    <div class="sum" id="done-sum"></div>
+    <div class="scroll"><table id="done-table"></table></div>
+    <div class="row"><button class="b" id="b-copy">Copia i risultati</button><button class="b small" id="b-back">Torna all’allenamento</button></div>
+    <p class="muted">Se il Quaderno non è collegato a Dropbox: Copia, poi nel Quaderno apri Coach → Trainer → Incolla dal Trainer.</p>
+  </div>
+</section>
+
+<!-- menu -->
+<section class="sheet" id="sh-menu" hidden>
+  <div class="card">
+    <h2>Menu</h2>
+    <div class="row"><button class="b" id="m-resume">Riprendi</button><button class="b" id="m-plan">Ricarica il piano dal Quaderno</button><button class="b red" id="m-finish">Finisci l’allenamento</button></div>
+    <h3>Esercizi di oggi</h3>
+    <div id="m-list"></div>
+    <h3>Impostazioni</h3>
+    <div id="m-settings"></div>
+  </div>
+</section>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<style>.toast{position:fixed;left:50%;top:calc(var(--sat) + 16px);transform:translateX(-50%);background:var(--chalk);color:#1C2023;font:700 18px var(--body);padding:10px 16px;border-radius:10px;z-index:9;max-width:90vw;text-align:center}</style>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1 @@
+{ "name": "Gym Alert", "short_name": "Gym Alert", "start_url": "./", "display": "standalone", "orientation": "any", "background_color": "#1C2023", "theme_color": "#1C2023", "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }] }
