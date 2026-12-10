@@ -105,7 +105,7 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 <div class="frame-msg" id="frame-msg" hidden></div>
 
 <style>
-.bar{position:fixed;left:0;right:0;bottom:0;padding:12px calc(var(--sar) + 16px) calc(var(--sab) + 14px) calc(var(--sal) + 16px);display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
+.bar{position:fixed;z-index:5;left:0;right:0;bottom:0;padding:12px calc(var(--sar) + 16px) calc(var(--sab) + 14px) calc(var(--sal) + 16px);display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
 .b{min-height:64px;min-width:64px;padding:0 18px;border:0;border-radius:12px;background:rgba(38,43,47,.92);font:700 22px/1 var(--head);color:var(--chalk)}
 .b:active{transform:scale(.97)}
 .b.red{background:var(--red)}.b.yellow{background:var(--yellow);color:#1C2023}.b.green{background:var(--green)}
@@ -181,7 +181,7 @@ td.n{font:700 20px var(--head);text-align:right}
 </section>
 
 <!-- recupero -->
-<section class="sheet" id="sh-rest" hidden>
+<section class="sheet" id="sh-rest" hidden style="padding-bottom:calc(var(--sab) + 96px)">
   <div class="card">
     <h2 id="rest-title">Recupero</h2>
     <div class="big-time" id="rest-time">0:00</div>

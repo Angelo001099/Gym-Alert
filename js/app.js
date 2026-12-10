@@ -386,7 +386,7 @@ function makeDemo(m) {
 
 function finish() {
   S.phase = 'done'; S.session.finished = true; persist(); syncNow();
-  $('#sh-rest').hidden = true; $('#sh-menu').hidden = true; $('#sh-done').hidden = false;
+  $('#sh-rest').hidden = true; $('#sh-menu').hidden = true; $('#sh-done').hidden = false; $('#bar').hidden = true;
   const sets = S.session.sets;
   const tot = sets.reduce((a, s) => a + (s.reps || 0), 0), sc = sets.filter(s => s.score != null);
   const rests = sets.map(s => s.rest).filter(x => x != null);
@@ -464,7 +464,7 @@ document.addEventListener('click', async e => {
   if (id === 'm-resume') { $('#sh-menu').hidden = true; return; }
   if (id === 'm-plan') { if (await loadPlan(true)) { S.session.key = Object.assign({}, S.plan.key || {}, { date: S.session.key.date }); S.session.name = S.plan.name; S.qi = Math.max(0, nextQi(0)); armTracker(); persist(); toast('Piano aggiornato'); } renderMenu(); return; }
   if (id === 'm-finish') { finish(); return; }
-  if (id === 'b-back') { $('#sh-done').hidden = true; S.phase = 'ready'; S.session.finished = false; persist(); S.qi = Math.max(0, nextQi(0)); armTracker(); return; }
+  if (id === 'b-back') { $('#sh-done').hidden = true; $('#bar').hidden = false; S.phase = 'ready'; S.session.finished = false; persist(); S.qi = Math.max(0, nextQi(0)); armTracker(); return; }
   if (id === 'b-copy') { try { await navigator.clipboard.writeText(JSON.stringify(S.session)); toast('Copiato: incollalo nel Quaderno'); } catch (x) { toast('Copia non riuscita'); } return; }
 });
 function renderMenu() {
