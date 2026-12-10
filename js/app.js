@@ -175,7 +175,7 @@ function recordSet(sum) {
     id: uid(), exId: ex.id, name: ex.n, n, reps, partials: sum.partials, sides: sum.sides, kg: hasKg(ex) ? curKg(ex) : null, kgPlan: planKg(ex, n), rir: null, rirEst: sum.rirEst,
     tStart: sum.tStart != null ? iso(sum.tStart) : null, tEnd: iso(sum.tEnd ?? now()), dur: sum.dur,
     rest: prev && prev.tEnd && sum.tStart != null ? Math.max(0, Math.round((new Date(iso(sum.tStart)) - new Date(prev.tEnd)) / 1000)) : null,
-    ecc: sum.ecc, conc: sum.conc, vl: sum.vl, score: sum.score, faults: (sum.faults || []).map(f => ({ k: f.k, sev: f.sev, txt: f.txt, cue: f.cue, n: f.n })), manualAdj: S.adj || 0, repsDetail: sum.repsDetail
+    ecc: sum.ecc, conc: sum.conc, vl: sum.vl, score: sum.score, view: sum.view || null, romChecked: sum.romChecked ?? null, faults: (sum.faults || []).map(f => ({ k: f.k, sev: f.sev, txt: f.txt, cue: f.cue, n: f.n })), manualAdj: S.adj || 0, repsDetail: sum.repsDetail
   };
   S.session.sets.push(set); S.lastSet = set; persist();
   return set;
@@ -282,7 +282,11 @@ function onEvents(evs, t) {
     }
     if (e.type === 'disarmed') setState('Mettiti in posizione e resta fermo un attimo');
     if (e.type === 'moved') { $('#lr-fault').innerHTML = '<span class="fault warn">Ti sei spostato: non contata</span>'; }
-    if (e.type === 'partial') { const f = $('#lr-fault'); f.innerHTML = '<span class="fault warn">Ripetizione parziale: non contata</span>'; }
+    if (e.type === 'partial') { const f = $('#lr-fault'); f.innerHTML = '<span class="fault warn">Ripetizione parziale: non contata, ampiezza troppo corta</span>'; if (!S.spokenOnce.partial) { S.spokenOnce.partial = true; speak('Ripetizione parziale, non contata: fai tutta l’ampiezza'); } }
+    if (e.type === 'viewHint') {
+      const ex = curEx(); const msg = 'Per controllare bene ' + (ex ? ex.n : 'l’esercizio') + ' mettiti ' + e.want + ' alla fotocamera: adesso ti vedo ' + e.got + '. Conto lo stesso, ma senza controllare l’ampiezza';
+      toast(msg); speak('Mettiti ' + e.want + ' alla fotocamera per il controllo completo');
+    }
     if (e.type === 'setEnd') endSet(e.set, t);
   }
 }
@@ -349,7 +353,8 @@ function openRest(set, sec, t) {
   const box = (b, s) => '<div><b>' + b + '</b><span>' + s + '</span></div>';
   $('#rest-sum').innerHTML = box(set.reps, set.sides ? 'ripetizioni (sx ' + set.sides.L + ', dx ' + set.sides.R + ')' : 'ripetizioni' + (set.partials ? ', ' + set.partials + ' parziali' : ''))
     + box(set.score ?? '–', 'voto di esecuzione') + box(set.ecc != null ? fmt(set.ecc) + '"' : '–', 'discesa media') + box(set.vl != null ? Math.round(set.vl * 100) + '%' : '–', 'velocità persa');
-  $('#rest-faults').innerHTML = set.faults.length ? '<h3>Da correggere</h3><ul class="flist">' + set.faults.map(f => '<li class="' + (f.sev === 'err' ? 'err' : '') + '">' + esc(f.cue) + ' <span class="muted">(' + f.n + ' rip. · ' + esc(f.txt) + ')</span></li>').join('') + '</ul>' : '<p style="margin-top:12px">Esecuzione pulita in tutte le ripetizioni.</p>';
+  const romNote = set.romChecked === false ? '<p class="muted" style="margin-top:10px">Profondità e ampiezza non controllate: la fotocamera non ti vedeva ' + esc(catalogFor(set.exId, set.name).view || 'di lato') + '.</p>' : '';
+  $('#rest-faults').innerHTML = romNote + (set.faults.length ? '<h3>Da correggere</h3><ul class="flist">' + set.faults.map(f => '<li class="' + (f.sev === 'err' ? 'err' : '') + '">' + esc(f.cue) + ' <span class="muted">(' + f.n + ' rip. · ' + esc(f.txt) + ')</span></li>').join('') + '</ul>' : '<p style="margin-top:12px">Esecuzione pulita in tutte le ripetizioni.</p>');
   renderRir(set);
   renderKg(set); renderKgNext();
   const sel = $('#rest-ex'); sel.innerHTML = (S.plan.ex || []).map(e => '<option value="' + esc(e.id) + '"' + (e.id === set.exId ? ' selected' : '') + '>' + esc(e.n) + '</option>').join('');
@@ -436,7 +441,7 @@ function draw(img) {
   // l’angolo che conta, sulla giuntura che lavora
   const tr = S.tracker; if (!tr || !tr.fam || !tr.fam.ids) return;
   const live = tr.live(); if (!live || live.value == null) return;
-  const sideL = (tr.sideSeen.L || 0) >= (tr.sideSeen.R || 0), side = sideL ? { sh: 11, el: 13, wr: 15, hip: 23, kn: 25, an: 27, heel: 29, toe: 31, idx: 19 } : { sh: 12, el: 14, wr: 16, hip: 24, kn: 26, an: 28, heel: 30, toe: 32, idx: 20 };
+  const sideL = live.side ? live.side !== 'R' : (tr.sideSeen.L || 0) >= (tr.sideSeen.R || 0), side = sideL ? { sh: 11, el: 13, wr: 15, hip: 23, kn: 25, an: 27, heel: 29, toe: 31, idx: 19 } : { sh: 12, el: 14, wr: 16, hip: 24, kn: 26, an: 28, heel: 30, toe: 32, idx: 20 };
   const j = side[tr.fam.ids[1] || tr.fam.ids[0]]; if (j == null) return;
   const p = P(j);
   ctx.strokeStyle = '#E5312B'; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(p[0], p[1], 26, 0, Math.PI * 2 * Math.max(0.02, Math.min(1, live.p || 0))); ctx.stroke();
@@ -475,7 +480,7 @@ function loop() {
   renderRing();
   // inquadratura: avvisa quando non sei in serie
   if (t - S.framingT > 0.6 && S.phase !== 'set') {
-    S.framingT = t; const fr = framing(img), m = $('#frame-msg');
+    S.framingT = t; const fr = framing(img, S.tracker && S.tracker.fam && S.tracker.fam.need), m = $('#frame-msg');
     if (!fr.ok && !S.rest) { m.textContent = fr.msg; m.hidden = false; if (!S.spokenOnce.frame) { S.spokenOnce.frame = true; speak(fr.msg); } }
     else { m.hidden = true; if (S.phase === 'ready' && !S.mini && !isGen() && !S.paused && !S.rest) setState(S.tracker && S.tracker.armed ? 'Pronto: vai' : !restGate() ? 'Recupera ancora un attimo' : 'Mettiti in posizione e resta fermo un attimo', S.tracker && S.tracker.armed ? 'go' : ''); }
   }
@@ -519,7 +524,8 @@ function makeDemo(m) {
     knee: u => ({ knee: 176 - u * 127, lean: 10 + u * 32, elbow: 40, arm: 160 }), hinge: u => ({ knee: 172 - u * 22, lean: u * 72, elbow: 170 }),
     curl: u => ({ elbow: 160 - u * 108 }), raise: u => ({ abd: 10 + u * 80 }), upright: u => ({ abd: 10 + u * 75 }),
     press: u => ({ elbow: 165 - u * 85, arm: 90 }), ohpress: u => ({ elbow: 80 + u * 85, arm: 150 + u * 25 }), pull: u => ({ elbow: 165 - u * 100, arm: 175 }),
-    row: u => ({ lean: 55, elbow: 160 - u * 80 }), ohext: u => ({ elbow: 165 - u * 105, arm: 170 }), thrust: u => ({ lean: 70 - u * 60, knee: 100 })
+    row: u => ({ lean: 55, elbow: 160 - u * 80 }), ohext: u => ({ elbow: 165 - u * 105, arm: 170 }), thrust: u => ({ lean: 70 - u * 60, knee: 100 }),
+    abduct: u => ({ abd: 10 + u * 80 }), legext: u => ({ knee: 95 + u * 70 }), calf: u => ({ heel: u * 0.08 })
   };
   return {
     next(t) {
@@ -596,7 +602,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.kg || b.dataset.kgn) { const ex = curEx(); if (!hasKg(ex)) return; const v = curKg(ex) ?? 0; setKg(ex, v + Number(b.dataset.kg || b.dataset.kgn) * (ex.step || 1)); return; }
   if (id === 'b-ready') { S.gateOpen = true; closeRest(); setState('Mettiti in posizione e resta fermo un attimo'); return; }
   if (id === 'b-pause') {
-    S.paused = !S.paused; b.setAttribute('aria-pressed', String(S.paused)); b.textContent = S.paused ? 'Riprendi' : 'Pausa';
+    S.paused = !S.paused; b.classList.toggle('on', S.paused); b.textContent = S.paused ? 'Riprendi' : 'Pausa';
     if (S.paused) { setState('In pausa: non conto niente', 'warn'); speechSynthesis.cancel(); }
     else { if (S.tracker) { S.tracker.armed = false; S.tracker.stableSince = null; S.tracker.hist = []; } setState('Mettiti in posizione e resta fermo un attimo'); }
     return;
@@ -678,6 +684,8 @@ function deleteEntry(setId, warmIdx) {
     const ex = exById(w.exId); name = (ex ? ex.n : '') + ', avvicinamento ' + (w.k + 1);
   }
   persist();
+  // se stai facendo una serie, quella continua: si toglie solo la voce scelta
+  if (S.tracker && S.tracker.reps.length && !S.tracker.ended) { toast('Eliminata: ' + name); return; }
   S.rest = null; $('#sh-rest').hidden = true; S.mini = null;
   S.qi = Math.max(0, nextQi(0)); S.phase = 'ready'; armTracker();
   toast('Eliminata: ' + name);
@@ -689,6 +697,9 @@ function undoLast() {
   if (!ls && !lw) { toast('Niente da annullare'); return; }
   if (lw && (!ls || lw.tEnd > ls.tEnd)) deleteEntry(null, S.session.warm.length - 1); else deleteEntry(ls.id, null);
 }
+
+// altezza della barra dei comandi: i fogli (recupero, menu) e l'ultimo dato restano sopra
+if ('ResizeObserver' in window) new ResizeObserver(() => { const b = $('#bar'); document.documentElement.style.setProperty('--barh', (b.hidden ? 0 : b.offsetHeight) + 'px'); }).observe($('#bar'));
 
 /* ---------- avvio della pagina ---------- */
 (async () => {

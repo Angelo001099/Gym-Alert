@@ -1,15 +1,24 @@
 // KENSEI: motore di analisi. Nessuna dipendenza dal browser: si prova anche in Node.
 // Riceve i 33 punti di MediaPipe Pose (world = metri, image = 0..1) e produce
 // ripetizioni, serie, recuperi, tempi di discesa e salita, errori di esecuzione.
+//
+// Scelte verificate su video reali presi da GitHub (squat, curl, alzate, piegamenti, trazioni, rematori):
+// - gli angoli calcolati sull'immagine (2D) sono più precisi di quelli 3D di MediaPipe quando il movimento
+//   avviene nel piano dell'inquadratura: nel curl visto di lato il 3D comprime l'ampiezza di circa 40°
+//   (in alto vede 60–80° invece di 25–35°). Per questo si usa il 2D quando la vista è quella giusta
+//   e il 3D solo come riserva; i controlli di ampiezza (profondità, chiusura, distensione) valgono solo in 2D.
+// - il lato nascosto alla fotocamera ha visibilità 0,1–0,6 e punti che si muovono da soli: si conta solo il
+//   lato meglio visibile.
 
 export const L = {
-  nose: 0, lSh: 11, rSh: 12, lEl: 13, rEl: 14, lWr: 15, rWr: 16, lIdx: 19, rIdx: 20,
+  nose: 0, lEar: 7, rEar: 8, mouthL: 9, mouthR: 10, lSh: 11, rSh: 12, lEl: 13, rEl: 14, lWr: 15, rWr: 16, lIdx: 19, rIdx: 20,
   lHip: 23, rHip: 24, lKn: 25, rKn: 26, lAn: 27, rAn: 28, lHeel: 29, rHeel: 30, lToe: 31, rToe: 32
 };
 const SIDE = {
-  L: { sh: L.lSh, el: L.lEl, wr: L.lWr, idx: L.lIdx, hip: L.lHip, kn: L.lKn, an: L.lAn, heel: L.lHeel, toe: L.lToe },
-  R: { sh: L.rSh, el: L.rEl, wr: L.rWr, idx: L.rIdx, hip: L.rHip, kn: L.rKn, an: L.rAn, heel: L.rHeel, toe: L.rToe }
+  L: { sh: L.lSh, el: L.lEl, wr: L.lWr, idx: L.lIdx, hip: L.lHip, kn: L.lKn, an: L.lAn, heel: L.lHeel, toe: L.lToe, ear: L.lEar },
+  R: { sh: L.rSh, el: L.rEl, wr: L.rWr, idx: L.rIdx, hip: L.rHip, kn: L.rKn, an: L.rAn, heel: L.rHeel, toe: L.rToe, ear: L.rEar }
 };
+const OTHER = { L: 'R', R: 'L' };
 
 /* ---------- geometria ---------- */
 const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: (a.z || 0) - (b.z || 0) });
@@ -29,7 +38,23 @@ export function torsoFromVertical(w) {
   const sh = mid(w[L.lSh], w[L.rSh]), hp = mid(w[L.lHip], w[L.rHip]);
   return angleVec(sub(sh, hp), UP);
 }
+// elevazione del busto sopra l'orizzontale (da anca a spalla): 0 = sdraiato, 90 = in piedi
+const elevation = (hip, sh) => Math.atan2(hip.y - sh.y, Math.hypot(sh.x - hip.x, (sh.z || 0) - (hip.z || 0))) * 180 / Math.PI;
 const vis = (lm, ids) => Math.min(...ids.map(i => lm[i] ? (lm[i].visibility ?? 1) : 0));
+// punti dell'immagine in unità di altezza del fotogramma (x moltiplicata per larghezza/altezza), z = 0
+export function flat(img, aspect = 16 / 9) { return img.map(p => ({ x: p.x * aspect, y: p.y, z: 0, visibility: p.visibility })); }
+
+/* ---------- da dove ti vede la fotocamera ----------
+   larghezza di spalle o bacino divisa per la lunghezza del busto, nell'immagine:
+   di lato 0,05–0,25, di fronte (o di schiena) 0,6–1,1 (misurato sui video reali) */
+export function viewOf(img, aspect = 16 / 9) {
+  if (!img) return { view: null, ratio: null };
+  const P = flat(img, aspect);
+  const sw = dist(P[L.lSh], P[L.rSh]), hw = dist(P[L.lHip], P[L.rHip]);
+  const tl = dist(mid(P[L.lSh], P[L.rSh]), mid(P[L.lHip], P[L.rHip]));
+  const ratio = Math.max(sw, hw) / Math.max(1e-6, tl);
+  return { ratio, view: ratio < 0.32 ? 'side' : ratio > 0.5 ? 'front' : '3q' };
+}
 
 /* ---------- filtro 1€ (Casiez 2012): toglie il tremolio senza ritardare i movimenti veloci ---------- */
 export class OneEuro {
@@ -46,53 +71,66 @@ export class OneEuro {
   reset() { this.x = null; this.dx = 0; this.t = null; }
 }
 
+// mediana degli ultimi n valori: toglie i salti di un singolo fotogramma (errori tipici di MediaPipe)
+export class Median {
+  constructor(n = 5) { this.n = n; this.b = []; }
+  f(v) { if (!Number.isFinite(v)) return v; this.b.push(v); if (this.b.length > this.n) this.b.shift(); const a = this.b.slice().sort((x, y) => x - y); return a[a.length >> 1]; }
+  reset() { this.b = []; }
+}
+
 /* ---------- famiglie di movimento ----------
-   signal(w, s, img): valore per un lato (s = SIDE.L / SIDE.R)
-   start: dove sta il valore a riposo ('hi' o 'lo')
+   signal(P, s): valore per un lato (s = SIDE.L / SIDE.R) sui punti scelti (2D o 3D)
+   plane: piano del movimento rispetto al corpo: 'sag' (avanti-indietro, si guarda di lato) o 'front' (di lato, si guarda di fronte)
    awayIsEcc: la prima metà del movimento (dal riposo al punto lontano) è la discesa?
-   range: valori tipici [riposo, punto lontano] per partire prima della calibrazione
-   minAmp: ampiezza minima perché sia una ripetizione
+   range: valori tipici [riposo, punto lontano] prima della calibrazione; minAmp: ampiezza minima di una ripetizione
    ids: punti che devono essere visibili */
-const ang = (w, s, a, b, c) => angle(w[s[a]], w[s[b]], w[s[c]]);
+const ang = (P, s, a, b, c) => angle(P[s[a]], P[s[b]], P[s[c]]);
+const LEGS = ['sh', 'hip', 'kn', 'an'], ARMS = ['sh', 'el', 'wr', 'hip'];
 export const FAMILIES = {
-  knee:     { signal: (w, s) => ang(w, s, 'hip', 'kn', 'an'), range: [170, 90], awayIsEcc: true, minAmp: 30, ids: ['hip', 'kn', 'an'], what: 'angolo del ginocchio' },
-  legext:   { signal: (w, s) => ang(w, s, 'hip', 'kn', 'an'), range: [95, 165], awayIsEcc: false, minAmp: 30, ids: ['hip', 'kn', 'an'], what: 'angolo del ginocchio' },
-  legcurl:  { signal: (w, s) => ang(w, s, 'hip', 'kn', 'an'), range: [165, 80], awayIsEcc: false, minAmp: 30, ids: ['hip', 'kn', 'an'], what: 'angolo del ginocchio' },
-  nordic:   { signal: (w, s) => ang(w, s, 'hip', 'kn', 'an'), range: [95, 160], awayIsEcc: true, minAmp: 25, ids: ['hip', 'kn', 'an'], what: 'angolo del ginocchio' },
-  hinge:    { signal: (w, s) => ang(w, s, 'sh', 'hip', 'kn'), range: [170, 100], awayIsEcc: true, minAmp: 30, ids: ['sh', 'hip', 'kn'], what: 'angolo dell’anca' },
-  thrust:   { signal: (w, s) => ang(w, s, 'sh', 'hip', 'kn'), range: [115, 172], awayIsEcc: false, minAmp: 25, ids: ['sh', 'hip', 'kn'], what: 'angolo dell’anca' },
-  curl:     { signal: (w, s) => ang(w, s, 'sh', 'el', 'wr'), range: [155, 55], awayIsEcc: false, minAmp: 45, ids: ['sh', 'el', 'wr'], what: 'angolo del gomito' },
-  ohext:    { signal: (w, s) => ang(w, s, 'sh', 'el', 'wr'), range: [165, 60], awayIsEcc: true, minAmp: 45, ids: ['sh', 'el', 'wr'], what: 'angolo del gomito' },
-  press:    { signal: (w, s) => ang(w, s, 'sh', 'el', 'wr'), range: [165, 80], awayIsEcc: true, minAmp: 35, ids: ['sh', 'el', 'wr'], what: 'angolo del gomito' },
-  ohpress:  { signal: (w, s) => ang(w, s, 'sh', 'el', 'wr'), range: [75, 165], awayIsEcc: false, minAmp: 40, ids: ['sh', 'el', 'wr'], what: 'angolo del gomito' },
-  pull:     { signal: (w, s) => ang(w, s, 'sh', 'el', 'wr'), range: [160, 70], awayIsEcc: false, minAmp: 40, ids: ['sh', 'el', 'wr'], what: 'angolo del gomito' },
-  row:      { signal: (w, s) => ang(w, s, 'sh', 'el', 'wr'), range: [160, 80], awayIsEcc: false, minAmp: 35, ids: ['sh', 'el', 'wr'], what: 'angolo del gomito' },
-  // alzate: altezza del polso rispetto alla spalla, in lunghezze di braccio (1 = braccio che pende, 0 = all’altezza della spalla)
-  raise:    { signal: (w, s) => (w[s.wr].y - w[s.sh].y) / Math.max(0.15, dist(w[s.sh], w[s.wr])), range: [0.9, 0.05], awayIsEcc: false, minAmp: 0.4, ids: ['sh', 'el', 'wr'], what: 'altezza del polso' },
-  upright:  { signal: (w, s) => (w[s.el].y - w[s.sh].y) / Math.max(0.12, dist(w[s.sh], w[s.el])), range: [0.9, 0.0], awayIsEcc: false, minAmp: 0.4, ids: ['sh', 'el'], what: 'altezza del gomito' },
-  pullover: { signal: (w, s) => ang(w, s, 'hip', 'sh', 'el'), range: [95, 165], awayIsEcc: true, minAmp: 35, ids: ['hip', 'sh', 'el'], what: 'angolo della spalla' },
-  rollout:  { signal: (w, s) => ang(w, s, 'hip', 'sh', 'wr'), range: [85, 160], awayIsEcc: true, minAmp: 35, ids: ['hip', 'sh', 'wr'], what: 'angolo della spalla' },
-  kneeraise:{ signal: (w, s) => ang(w, s, 'sh', 'hip', 'kn'), range: [170, 85], awayIsEcc: false, minAmp: 35, ids: ['sh', 'hip', 'kn'], what: 'angolo dell’anca' },
-  crunch:   { signal: (w, s) => ang(w, s, 'sh', 'hip', 'kn'), range: [125, 95], awayIsEcc: false, minAmp: 12, ids: ['sh', 'hip', 'kn'], what: 'chiusura del busto' },
-  // polpacci: altezza del tallone rispetto alla punta, in lunghezze di tibia
-  calf:     { signal: (w, s) => (w[s.toe].y - w[s.heel].y) / Math.max(0.2, dist(w[s.kn], w[s.an])), range: [0.0, 0.22], awayIsEcc: false, minAmp: 0.08, ids: ['an', 'heel', 'toe'], what: 'altezza del tallone' },
-  wrist:    { signal: (w, s) => ang(w, s, 'el', 'wr', 'idx'), range: [150, 110], awayIsEcc: false, minAmp: 20, ids: ['el', 'wr', 'idx'], what: 'angolo del polso' },
-  // croci: distanza tra i polsi in larghezze di spalle (segnale unico, non per lato)
-  fly:      { center: w => dist(w[L.lWr], w[L.rWr]) / Math.max(0.2, dist(w[L.lSh], w[L.rSh])), range: [0.6, 2.6], awayIsEcc: true, minAmp: 0.8, cids: [L.lWr, L.rWr, L.lSh, L.rSh], what: 'apertura delle braccia' },
+  knee:     { plane: 'sag', signal: (P, s) => ang(P, s, 'hip', 'kn', 'an'), range: [170, 90], awayIsEcc: true, minAmp: 30, ids: ['hip', 'kn', 'an'], need: LEGS, what: 'angolo del ginocchio' },
+  legext:   { feetMove: true, plane: 'sag', signal: (P, s) => ang(P, s, 'hip', 'kn', 'an'), range: [95, 165], awayIsEcc: false, minAmp: 30, ids: ['hip', 'kn', 'an'], need: LEGS, what: 'angolo del ginocchio' },
+  legcurl:  { feetMove: true, plane: 'sag', signal: (P, s) => ang(P, s, 'hip', 'kn', 'an'), range: [165, 80], awayIsEcc: false, minAmp: 30, ids: ['hip', 'kn', 'an'], need: LEGS, what: 'angolo del ginocchio' },
+  nordic:   { feetMove: true, plane: 'sag', signal: (P, s) => ang(P, s, 'hip', 'kn', 'an'), range: [95, 160], awayIsEcc: true, minAmp: 25, ids: ['hip', 'kn', 'an'], need: LEGS, what: 'angolo del ginocchio' },
+  hinge:    { plane: 'sag', signal: (P, s) => ang(P, s, 'sh', 'hip', 'kn'), range: [170, 100], awayIsEcc: true, minAmp: 30, ids: ['sh', 'hip', 'kn'], need: LEGS, what: 'angolo dell’anca' },
+  thrust:   { plane: 'sag', signal: (P, s) => ang(P, s, 'sh', 'hip', 'kn'), range: [115, 172], awayIsEcc: false, minAmp: 25, ids: ['sh', 'hip', 'kn'], need: LEGS, what: 'angolo dell’anca' },
+  curl:     { plane: 'sag', signal: (P, s) => ang(P, s, 'sh', 'el', 'wr'), range: [155, 55], awayIsEcc: false, minAmp: 45, ids: ['sh', 'el', 'wr'], need: ARMS, what: 'angolo del gomito' },
+  ohext:    { plane: 'sag', signal: (P, s) => ang(P, s, 'sh', 'el', 'wr'), range: [165, 60], awayIsEcc: true, minAmp: 45, ids: ['sh', 'el', 'wr'], need: ARMS, what: 'angolo del gomito' },
+  press:    { plane: 'sag', signal: (P, s) => ang(P, s, 'sh', 'el', 'wr'), range: [165, 80], awayIsEcc: true, minAmp: 35, ids: ['sh', 'el', 'wr'], need: ARMS, what: 'angolo del gomito' },
+  ohpress:  { plane: 'sag', signal: (P, s) => ang(P, s, 'sh', 'el', 'wr'), range: [75, 165], awayIsEcc: false, minAmp: 40, ids: ['sh', 'el', 'wr'], need: ARMS, what: 'angolo del gomito' },
+  pull:     { plane: 'front', signal: (P, s) => ang(P, s, 'sh', 'el', 'wr'), range: [160, 70], awayIsEcc: false, minAmp: 40, ids: ['sh', 'el', 'wr'], need: ARMS, what: 'angolo del gomito' },
+  row:      { plane: 'sag', signal: (P, s) => ang(P, s, 'sh', 'el', 'wr'), range: [160, 80], awayIsEcc: false, minAmp: 35, ids: ['sh', 'el', 'wr'], need: ARMS, what: 'angolo del gomito' },
+  // alzate laterali: angolo tra fianco e braccio (abduzione); 90 = braccio all'altezza della spalla
+  abduct:   { plane: 'front', signal: (P, s) => ang(P, s, 'hip', 'sh', 'el'), range: [15, 85], awayIsEcc: false, minAmp: 40, ids: ['hip', 'sh', 'el'], need: ARMS, what: 'apertura del braccio' },
+  // alzate a busto flesso o prono: altezza del polso rispetto alla spalla, in lunghezze di braccio (1 = braccio che pende, 0 = all’altezza della spalla)
+  // (lunghezza di riferimento: il braccio, ma mai meno di 1,5 larghezze di spalle, così un braccio che punta verso la fotocamera non amplifica il rumore)
+  raise:    { plane: 'front', signal: (P, s) => (P[s.wr].y - P[s.sh].y) / Math.max(1e-6, dist(P[s.sh], P[s.el]) + dist(P[s.el], P[s.wr]), 1.5 * dist(P[L.lSh], P[L.rSh]), dist(P[s.sh], P[s.hip])), range: [0.9, 0.05], awayIsEcc: false, minAmp: 0.4, ids: ['sh', 'el', 'wr'], need: ARMS, what: 'altezza del polso' },
+  upright:  { plane: 'front', signal: (P, s) => (P[s.el].y - P[s.sh].y) / Math.max(1e-6, dist(P[s.sh], P[s.el])), range: [0.9, 0.0], awayIsEcc: false, minAmp: 0.4, ids: ['sh', 'el'], need: ARMS, what: 'altezza del gomito' },
+  pullover: { plane: 'sag', signal: (P, s) => ang(P, s, 'hip', 'sh', 'el'), range: [95, 165], awayIsEcc: true, minAmp: 35, ids: ['hip', 'sh', 'el'], need: ARMS, what: 'angolo della spalla' },
+  rollout:  { plane: 'sag', signal: (P, s) => ang(P, s, 'hip', 'sh', 'wr'), range: [85, 160], awayIsEcc: true, minAmp: 35, ids: ['hip', 'sh', 'wr'], need: ARMS, what: 'angolo della spalla' },
+  kneeraise:{ plane: 'sag', signal: (P, s) => ang(P, s, 'sh', 'hip', 'kn'), range: [170, 85], awayIsEcc: false, minAmp: 35, ids: ['sh', 'hip', 'kn'], need: LEGS, what: 'angolo dell’anca' },
+  // crunch: quanto si alza il busto dal pavimento (gradi sopra l'orizzontale)
+  crunch:   { plane: 'sag', signal: (P, s) => elevation(P[s.hip], P[s.sh]), range: [5, 32], awayIsEcc: false, minAmp: 12, ids: ['sh', 'hip'], need: LEGS, what: 'sollevamento del busto' },
+  // polpacci: altezza del tallone rispetto alla punta, in lunghezze di tibia (negativo = tallone sotto il gradino)
+  calf:     { plane: 'sag', signal: (P, s) => (P[s.toe].y - P[s.heel].y) / Math.max(1e-6, dist(P[s.kn], P[s.an])), range: [-0.05, 0.2], awayIsEcc: false, minAmp: 0.1, ids: ['an', 'heel', 'toe'], need: ['hip', 'kn', 'an'], what: 'altezza del tallone' },
+  wrist:    { plane: 'sag', signal: (P, s) => ang(P, s, 'el', 'wr', 'idx'), range: [150, 110], awayIsEcc: false, minAmp: 20, ids: ['el', 'wr', 'idx'], need: ARMS, what: 'angolo del polso' },
+  // croci: angolo tra le due braccia (segnale unico, non per lato): 0 = braccia unite, 180 = aperte in linea
+  fly:      { plane: 'front', center: P => angleVec(sub(P[L.lEl], P[L.lSh]), sub(P[L.rEl], P[L.rSh])), range: [25, 150], awayIsEcc: true, minAmp: 60, cids: [L.lEl, L.rEl, L.lSh, L.rSh], need: ARMS, what: 'apertura delle braccia' },
   // rotazioni con landmine: spostamento laterale dei polsi rispetto alle anche
-  rot:      { center: w => { const wr = mid(w[L.lWr], w[L.rWr]), hp = mid(w[L.lHip], w[L.rHip]); return (wr.x - hp.x) / Math.max(0.2, dist(w[L.lSh], w[L.rSh])); }, oscillation: true, minAmp: 0.6, cids: [L.lWr, L.rWr, L.lHip, L.rHip], what: 'rotazione' },
+  // (in lunghezze del busto, che non cambiano quando ruoti: la larghezza delle spalle invece sì)
+  rot:      { plane: 'front', center: P => { const wr = mid(P[L.lWr], P[L.rWr]), hp = mid(P[L.lHip], P[L.rHip]), sh = mid(P[L.lSh], P[L.rSh]); return (wr.x - hp.x) / Math.max(1e-6, dist(sh, hp)); }, oscillation: true, minAmp: 0.6, cids: [L.lWr, L.rWr, L.lHip, L.rHip], need: ARMS, what: 'rotazione' },
   time:     { timeOnly: true, what: 'tempo' }
 };
 
-/* ---------- catalogo: esercizio del quaderno → famiglia e controlli ----------
-   side: esercizio a un lato (conta per lato, registra il più debole)
-   checks: controlli specifici (vedi CHECKS) */
+/* ---------- catalogo: esercizio del quaderno → famiglia, vista e controlli ----------
+   side: esercizio a un lato (conta per lato, registra il più debole); legSide: la gamba che lavora si riconosce dai piedi
+   view: dove mettersi rispetto alla fotocamera; checks: controlli di esecuzione (vedi CHECKS) */
 export const CATALOG = {
-  squat_bil: { f: 'knee', checks: ['depthParallel', 'heels', 'kneesSym'], view: 'di lato' },
+  // gambe
+  squat_bil: { f: 'knee', checks: ['depthParallel', 'heels', 'squatLean'], view: 'di lato' },
   front_squat: { f: 'knee', checks: ['depthParallel', 'heels', 'torsoUpright'], view: 'di lato' },
-  squat_tall: { f: 'knee', checks: ['depthParallel'], view: 'di lato' },
-  lm_squat: { f: 'knee', checks: ['depthParallel', 'torsoUpright'], view: 'di lato' },
-  sq_jump_db: { f: 'knee', expl: true, view: 'di lato' }, squat_jump: { f: 'knee', expl: true, view: 'di lato' },
+  squat_tall: { f: 'knee', checks: ['depthParallel', 'squatLean'], view: 'di lato' },
+  lm_squat: { f: 'knee', checks: ['depthParallel', 'heels', 'torsoUpright'], view: 'di lato' },
+  sq_jump_db: { f: 'knee', expl: true, checks: ['jumpDip'], view: 'di lato' }, squat_jump: { f: 'knee', expl: true, checks: ['jumpDip'], view: 'di lato' },
   skater: { f: 'knee', expl: true, side: true, view: 'di fronte' },
   bulgarian: { f: 'knee', side: true, legSide: true, checks: ['depth90'], view: 'di lato' },
   bulg_def: { f: 'knee', side: true, legSide: true, checks: ['depth90'], view: 'di lato' },
@@ -101,24 +139,29 @@ export const CATALOG = {
   tr_affondi: { f: 'knee', side: true, legSide: true, checks: ['depth90'], view: 'di lato' },
   sissy: { f: 'knee', view: 'di lato' }, tr_pistol: { f: 'knee', side: true, legSide: true, view: 'di lato' },
   tr_cossack: { f: 'knee', side: true, legSide: true, view: 'di fronte' },
-  leg_ext: { f: 'legext', checks: ['fullExt'], view: 'di lato' },
-  leg_curl_panca: { f: 'legcurl', checks: ['curlDeep'], view: 'di lato' },
+  leg_ext: { f: 'legext', checks: ['fullExt', 'extStretch', 'seatStill'], view: 'di lato' },
+  leg_curl_panca: { f: 'legcurl', checks: ['curlDeep', 'legStretch', 'hipsDown'], view: 'di lato' },
   leg_curl_asc: { f: 'legcurl', checks: ['curlDeep'], view: 'di lato' },
   nordic: { f: 'nordic', view: 'di lato' },
-  rdl_bil: { f: 'hinge', checks: ['hingeKnees', 'hingeDepth', 'hingeLockout'], view: 'di lato' },
-  rdl_1g: { f: 'hinge', side: true, legSide: true, checks: ['hingeDepth'], view: 'di lato' },
-  tr_rdl1: { f: 'hinge', side: true, legSide: true, checks: ['hingeDepth'], view: 'di lato' },
+  rdl_bil: { f: 'hinge', checks: ['hingeKnees', 'kneesStill', 'hingeDepth', 'hingeLockout'], view: 'di lato' },
+  rdl_1g: { f: 'hinge', side: true, legSide: true, checks: ['hingeDepth', 'standKnee', 'freeLeg'], view: 'di lato' },
+  tr_rdl1: { f: 'hinge', side: true, legSide: true, checks: ['hingeDepth', 'standKnee', 'freeLeg'], view: 'di lato' },
   hip_thrust: { f: 'thrust', pauseAt: 'far', checks: ['thrustLockout'], view: 'di lato' },
   tr_hip1: { f: 'thrust', side: true, legSide: true, pauseAt: 'far', checks: ['thrustLockout'], view: 'di lato' },
+  calf_piedi: { f: 'calf', side: true, pauseAt: 'start', checks: ['calfBottom', 'calfTop', 'calfKnee'], view: 'di lato' },
+  tr_calf: { f: 'calf', side: true, pauseAt: 'start', checks: ['calfBottom', 'calfTop', 'calfKnee'], view: 'di lato' },
+  calf_seduto: { f: 'calf', pauseAt: 'start', checks: ['calfTop'], view: 'di lato' },
+  tr_calf_sed: { f: 'calf', side: true, pauseAt: 'start', checks: ['calfTop'], view: 'di lato' },
+  // braccia
   curl_ez: { f: 'curl', checks: ['curlBottom', 'curlTop', 'elbowDrift', 'torsoSwing'], view: 'di lato' },
   rev_curl: { f: 'curl', checks: ['curlBottom', 'elbowDrift', 'torsoSwing'], view: 'di lato' },
   curl_mart: { f: 'curl', checks: ['curlBottom', 'curlTop', 'elbowDrift', 'torsoSwing'], view: 'di lato' },
-  hammer_cross: { f: 'curl', checks: ['curlBottom', 'torsoSwing'], view: 'di fronte' },
+  hammer_cross: { f: 'curl', checks: ['curlBottom', 'torsoSwing'], view: 'di fronte', anyPlane: true },
   curl_seduto: { f: 'curl', checks: ['curlBottom', 'curlTop', 'elbowDrift'], view: 'di lato' },
   curl_back: { f: 'curl', checks: ['curlBottom', 'torsoSwing'], view: 'di lato' },
-  incl_curl: { f: 'curl', checks: ['curlBottom', 'curlTop'], view: 'di lato' },
-  spider: { f: 'curl', checks: ['curlTop'], view: 'di lato' },
-  conc_curl: { f: 'curl', side: true, checks: ['curlBottom', 'curlTop'], view: 'di fronte' },
+  incl_curl: { f: 'curl', checks: ['curlBottom', 'curlTop', 'elbowDrift'], view: 'di lato' },
+  spider: { f: 'curl', checks: ['curlBottom', 'curlTop', 'armVertical'], view: 'di lato' },
+  conc_curl: { f: 'curl', side: true, checks: ['curlBottom', 'curlTop'], view: 'di fronte', anyPlane: true },
   tr_curl: { f: 'curl', checks: ['curlBottom', 'curlTop', 'elbowDrift', 'torsoSwing'], view: 'di lato' },
   tr_martello: { f: 'curl', checks: ['curlBottom', 'curlTop', 'elbowDrift', 'torsoSwing'], view: 'di lato' },
   wrist_curl: { f: 'wrist', view: 'di lato' },
@@ -127,13 +170,14 @@ export const CATALOG = {
   est_ovh: { f: 'ohext', checks: ['extLockout', 'extDeep', 'elbowUp'], view: 'di lato' },
   tr_est_ovh: { f: 'ohext', checks: ['extLockout', 'extDeep', 'elbowUp'], view: 'di lato' },
   oh_1arm: { f: 'ohext', side: true, checks: ['extLockout', 'extDeep'], view: 'di lato' },
-  jm_press: { f: 'press', checks: ['pressLockout'], view: 'di lato' },
-  panca_bil: { f: 'press', checks: ['pressLockout', 'pressDepth'], lying: true, view: 'di lato' },
-  incl_bench: { f: 'press', checks: ['pressLockout', 'pressDepth'], lying: true, view: 'di lato' },
-  incl_db_press: { f: 'press', checks: ['pressLockout', 'pressDepth'], lying: true, view: 'di lato' },
-  db_press: { f: 'press', checks: ['pressLockout', 'pressDepth'], lying: true, view: 'di lato' },
-  panca_stretta: { f: 'press', checks: ['pressLockout', 'pressDepth'], lying: true, view: 'di lato' },
-  inv_bench: { f: 'press', checks: ['pressLockout', 'pressDepth'], lying: true, view: 'di lato' },
+  jm_press: { f: 'press', checks: ['pressLockout', 'jmDepth'], view: 'di lato' },
+  // spinta
+  panca_bil: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
+  incl_bench: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
+  incl_db_press: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
+  db_press: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
+  panca_stretta: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
+  inv_bench: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
   push_espl: { f: 'press', expl: true, checks: ['bodyLine'], view: 'di lato' },
   push_clap: { f: 'press', expl: true, checks: ['bodyLine'], view: 'di lato' },
   diamond: { f: 'press', checks: ['bodyLine', 'pressLockout', 'pushDepth'], view: 'di lato' },
@@ -142,42 +186,42 @@ export const CATALOG = {
   tr_push_zav: { f: 'press', checks: ['bodyLine', 'pressLockout', 'pushDepth'], view: 'di lato' },
   tr_push_rial: { f: 'press', checks: ['bodyLine', 'pressLockout', 'pushDepth'], view: 'di lato' },
   tr_push_stretti: { f: 'press', checks: ['bodyLine', 'pressLockout', 'pushDepth'], view: 'di lato' },
-  tr_arciere: { f: 'press', side: true, checks: ['bodyLine'], view: 'di fronte' },
+  tr_arciere: { f: 'press', side: true, checks: ['bodyLine'], view: 'di fronte', anyPlane: true },
   tr_pike: { f: 'press', checks: ['pressLockout'], view: 'di lato' },
-  dip_zav: { f: 'press', checks: ['pressLockout', 'dipDepth'], view: 'di lato' },
+  dip_zav: { f: 'press', checks: ['pressLockout', 'dipDepth', 'dipTooDeep', 'dipTorso'], view: 'di lato' },
   lento_bil: { f: 'ohpress', checks: ['ohLockout', 'leanBack'], view: 'di lato' },
   push_press: { f: 'ohpress', expl: true, checks: ['ohLockout', 'leanBack'], view: 'di lato' },
-  landmine: { f: 'ohpress', side: true, checks: ['lmLockout'], view: 'di lato' },
+  landmine: { f: 'ohpress', side: true, checks: ['lmLockout', 'leanBack'], view: 'di lato' },
   lm_push: { f: 'ohpress', side: true, expl: true, checks: ['lmLockout'], view: 'di lato' },
+  // trazione
   traz_zav: { f: 'pull', checks: ['hang', 'chinOver', 'kip'], view: 'di fronte' },
   wide_pull: { f: 'pull', checks: ['hang', 'chinOver', 'kip'], view: 'di fronte' },
   chinup: { f: 'pull', checks: ['hang', 'chinOver', 'kip'], view: 'di fronte' },
   traz_espl: { f: 'pull', expl: true, checks: ['hang', 'chinOver'], view: 'di fronte' },
-  rem_bil: { f: 'row', checks: ['rowTorso', 'torsoStill', 'rowPull'], view: 'di lato' },
+  rem_bil: { f: 'row', checks: ['rowTorso', 'torsoStill', 'rowPull', 'rowStretch'], view: 'di lato' },
   pendlay: { f: 'row', checks: ['torsoStill', 'rowPull'], view: 'di lato' },
-  tbar_row: { f: 'row', checks: ['torsoStill', 'rowPull'], view: 'di lato' },
+  tbar_row: { f: 'row', checks: ['tbarTorso', 'torsoStill', 'rowPull', 'rowStretch'], view: 'di lato' },
   cs_row: { f: 'row', checks: ['rowPull', 'rowStretch'], view: 'di lato' },
   rem_1b: { f: 'row', side: true, checks: ['rowPull', 'rowStretch', 'torsoStill'], view: 'di lato' },
-  meadows: { f: 'row', side: true, checks: ['rowPull', 'torsoStill'], view: 'di lato' },
+  meadows: { f: 'row', side: true, checks: ['rowPull', 'rowStretch', 'torsoStill'], view: 'di lato' },
   tr_rem_1b: { f: 'row', side: true, checks: ['rowPull', 'rowStretch', 'torsoStill'], view: 'di lato' },
   tr_rem_neutra: { f: 'row', side: true, checks: ['rowPull', 'rowStretch', 'torsoStill'], view: 'di lato' },
-  alz_lat: { f: 'raise', checks: ['raiseHeight', 'raiseTooHigh', 'torsoSwing'], view: 'di fronte' },
-  alz_lat_l: { f: 'raise', checks: ['raiseHeight', 'raiseTooHigh', 'torsoSwing'], view: 'di fronte' },
-  tr_alz_lat: { f: 'raise', checks: ['raiseHeight', 'raiseTooHigh', 'torsoSwing'], view: 'di fronte' },
-  lat_side45: { f: 'raise', side: true, view: 'di fronte' }, lat_side: { f: 'raise', side: true, view: 'di fronte' },
-  alz_post: { f: 'raise', checks: ['torsoStill'], view: 'di fronte' }, tr_alz_post: { f: 'raise', checks: ['torsoStill'], view: 'di fronte' },
-  rev_fly: { f: 'raise', view: 'di fronte' }, incl_rev_fly: { f: 'raise', view: 'di fronte' },
-  alz_y: { f: 'raise', view: 'di lato' }, y_incl: { f: 'raise', view: 'di lato' },
-  upright: { f: 'upright', checks: ['uprightHeight'], view: 'di fronte' },
-  incl_fly: { f: 'fly', checks: ['flyElbows'], view: 'di fronte' }, croci: { f: 'fly', checks: ['flyElbows'], view: 'di fronte' },
+  // spalle
+  alz_lat: { f: 'abduct', checks: ['abdHeight', 'abdTooHigh', 'torsoSwing', 'shrug'], view: 'di fronte' },
+  alz_lat_l: { f: 'abduct', checks: ['abdHeight', 'abdTooHigh', 'torsoSwing', 'shrug'], view: 'di fronte' },
+  tr_alz_lat: { f: 'abduct', checks: ['abdHeight', 'abdTooHigh', 'torsoSwing', 'shrug'], view: 'di fronte' },
+  // sdraiato sul fianco: si guarda quanto sale il polso (si vede bene da qualsiasi lato)
+  lat_side45: { f: 'raise', side: true, view: 'di fronte', anyPlane: true }, lat_side: { f: 'raise', side: true, view: 'di fronte', anyPlane: true },
+  alz_post: { f: 'raise', checks: ['rearHeight', 'torsoStill'], view: 'di fronte' }, tr_alz_post: { f: 'raise', checks: ['rearHeight', 'torsoStill'], view: 'di fronte' },
+  rev_fly: { f: 'raise', checks: ['rearHeight'], view: 'di fronte' }, incl_rev_fly: { f: 'raise', checks: ['rearHeight'], view: 'di fronte' },
+  alz_y: { f: 'raise', checks: ['yReach'], view: 'di lato', anyPlane: true }, y_incl: { f: 'raise', checks: ['yReach'], view: 'di lato', anyPlane: true },
+  upright: { f: 'upright', checks: ['uprightHeight', 'uprightTooHigh'], view: 'di fronte' },
+  incl_fly: { f: 'fly', checks: ['flyDepth', 'flyElbows'], view: 'di fronte' }, croci: { f: 'fly', checks: ['flyDepth', 'flyElbows'], view: 'di fronte' },
   pullover: { f: 'pullover', view: 'di lato' },
-  calf_piedi: { f: 'calf', side: true, pauseAt: 'start', view: 'di lato' },
-  tr_calf: { f: 'calf', side: true, pauseAt: 'start', view: 'di lato' },
-  calf_seduto: { f: 'calf', pauseAt: 'start', view: 'di lato' },
-  tr_calf_sed: { f: 'calf', side: true, pauseAt: 'start', view: 'di lato' },
+  // addome
   knee_raise: { f: 'kneeraise', checks: ['kneeHigh', 'swing'], view: 'di lato' },
   leg_raise: { f: 'kneeraise', checks: ['swing'], view: 'di lato' },
-  crunch_zav: { f: 'crunch', view: 'di lato' },
+  crunch_zav: { f: 'crunch', checks: ['crunchTop', 'crunchSitup'], view: 'di lato' },
   ab_rollout: { f: 'rollout', view: 'di lato' },
   lm_180: { f: 'rot', expl: true, view: 'di fronte' },
   suitcase: { f: 'time' }, tr_copen: { f: 'time' }
@@ -188,83 +232,147 @@ export function catalogFor(id, name = '') {
   const n = name.toLowerCase();
   const guess = [[/squat|affond|lunge|pistol/, 'knee'], [/stacco|rdl|good morning/, 'hinge'], [/hip thrust|ponte/, 'thrust'], [/curl/, 'curl'], [/french|estension|skull/, 'ohext'],
     [/panca|distension|piegament|push|dip/, 'press'], [/lento|military|overhead press/, 'ohpress'], [/trazion|chin|pull ?up/, 'pull'], [/rematore|row/, 'row'],
-    [/alzat|raise|y-raise/, 'raise'], [/croci|fly/, 'fly'], [/calf|polpacc/, 'calf'], [/leg extension/, 'legext'], [/leg curl/, 'legcurl'], [/crunch/, 'crunch'], [/ginocchia al petto|leg raise/, 'kneeraise']];
-  for (const [re, f] of guess) if (re.test(n)) return { f, view: 'di lato', guessed: true };
+    [/alzat.*later|lateral raise/, 'abduct'], [/alzat|raise|y-raise/, 'raise'], [/croci|fly/, 'fly'], [/calf|polpacc/, 'calf'], [/leg extension/, 'legext'], [/leg curl/, 'legcurl'], [/crunch/, 'crunch'], [/ginocchia al petto|leg raise/, 'kneeraise']];
+  for (const [re, f] of guess) if (re.test(n)) return { f, view: FAMILIES[f].plane === 'front' ? 'di fronte' : 'di lato', guessed: true };
   return { f: 'time', guessed: true };
 }
 
 /* ---------- controlli di esecuzione ----------
    ogni controllo legge la ripetizione (r) e restituisce null o {k, sev: 'err'|'warn', cue, txt}
    r.s = valore del segnale al riposo, r.f = valore al punto lontano, r.aux = min/max delle misure ausiliarie,
-   r.peak = misure ausiliarie al punto lontano, r.start = al riposo */
+   r.peak = misure al punto lontano, r.start = al riposo, r.side = lato che lavora.
+   rom: il controllo misura un'ampiezza: vale solo se la fotocamera vede il movimento di piatto (vista giusta)
+   Soglie dalle indicazioni tecniche (NSCA, ACE, NASM, Starting Strength, ExRx) con margine per l'errore di MediaPipe (3–9°). */
 const F = (k, sev, cue, txt) => ({ k, sev, cue, txt });
 const rng = (r, key) => r.aux[key] ? r.aux[key].max - r.aux[key].min : 0;
+const C = (rom, fn) => ({ rom, fn });
 export const CHECKS = {
-  depthParallel: r => r.peak.hipBelowKnee == null ? null : r.peak.hipBelowKnee < -0.03 ? F('depth', r.peak.hipBelowKnee < -0.08 ? 'err' : 'warn', 'Scendi sotto il parallelo', 'Profondità: anca ' + Math.round(-r.peak.hipBelowKnee * 100) + ' cm sopra il ginocchio') : null,
-  depth90: r => r.f > 105 ? F('depth', 'warn', 'Scendi di più', 'Ginocchio a ' + Math.round(r.f) + '°, obiettivo 90°') : null,
-  heels: r => rng(r, 'heel') > 0.035 ? F('heels', 'warn', 'Talloni a terra', 'Talloni sollevati di ' + Math.round(rng(r, 'heel') * 100) + ' cm') : null,
-  kneesSym: () => null,
-  torsoUpright: r => r.peak.torso > 50 ? F('torso', 'warn', 'Busto più dritto', 'Busto inclinato di ' + Math.round(r.peak.torso) + '°') : null,
-  fullExt: r => r.f < 155 ? F('rom', 'warn', 'Distendi del tutto le gambe', 'Estensione a ' + Math.round(r.f) + '°, obiettivo 160° o più') : null,
-  curlDeep: r => r.f > 100 ? F('rom', 'warn', 'Porta i talloni più vicini ai glutei', 'Ginocchio a ' + Math.round(r.f) + '° in alto') : null,
-  hingeKnees: r => r.peak.knee != null && r.peak.knee < 135 ? F('knees', 'warn', 'Anca indietro, ginocchia quasi tese', 'Ginocchia piegate a ' + Math.round(r.peak.knee) + '°: diventa uno squat') : null,
-  hingeDepth: r => r.f > 125 ? F('rom', 'warn', 'Scendi fino all’allungamento dei femorali', 'Anca a ' + Math.round(r.f) + '° in basso') : null,
-  hingeLockout: r => r.s < 158 ? F('lockout', 'warn', 'Chiudi l’anca in alto', 'Anca a ' + Math.round(r.s) + '° in alto') : null,
-  thrustLockout: r => r.f < 162 ? F('lockout', 'warn', 'Spingi il bacino fino in fondo', 'Anca a ' + Math.round(r.f) + '° in alto, obiettivo 165° o più') : null,
-  curlBottom: r => r.s < 140 ? F('rom', 'warn', 'Distendi il braccio in basso', 'Gomito a ' + Math.round(r.s) + '° in basso') : null,
-  curlTop: r => r.f > 75 ? F('rom', 'warn', 'Sali fino in fondo', 'Gomito a ' + Math.round(r.f) + '° in alto') : null,
-  elbowDrift: r => rng(r, 'upperArm') > 28 ? F('elbow', 'warn', 'Gomiti fermi', 'Il gomito si sposta di ' + Math.round(rng(r, 'upperArm')) + '°') : null,
-  torsoSwing: r => rng(r, 'torso') > 12 ? F('swing', rng(r, 'torso') > 20 ? 'err' : 'warn', 'Niente slancio col busto', 'Il busto oscilla di ' + Math.round(rng(r, 'torso')) + '°') : null,
-  extLockout: r => r.s < 150 ? F('lockout', 'warn', 'Distendi del tutto il gomito', 'Gomito a ' + Math.round(r.s) + '° in alto') : null,
-  extDeep: r => r.f > 80 ? F('rom', 'warn', 'Scendi più a fondo', 'Gomito a ' + Math.round(r.f) + '° in basso') : null,
-  elbowUp: r => rng(r, 'upperArmV') > 22 ? F('elbow', 'warn', 'Gomiti fermi verso l’alto', 'Il braccio si muove di ' + Math.round(rng(r, 'upperArmV')) + '°') : null,
-  pressLockout: r => r.s < 152 ? F('lockout', 'warn', 'Distendi le braccia', 'Gomito a ' + Math.round(r.s) + '° in alto') : null,
-  pressDepth: r => r.f > 100 ? F('rom', 'warn', 'Scendi fino al petto', 'Gomito a ' + Math.round(r.f) + '° in basso') : null,
-  pushDepth: r => r.f > 100 ? F('rom', 'warn', 'Scendi di più', 'Gomito a ' + Math.round(r.f) + '° in basso') : null,
-  dipDepth: r => r.f > 100 ? F('rom', 'warn', 'Scendi fino al braccio parallelo', 'Gomito a ' + Math.round(r.f) + '° in basso') : null,
-  bodyLine: r => r.aux.line && r.aux.line.min < 155 ? F('line', 'warn', 'Bacino in linea', 'Spalle, anche e caviglie a ' + Math.round(r.aux.line.min) + '°') : null,
-  ohLockout: r => r.f < 158 ? F('lockout', 'warn', 'Blocca le braccia in alto', 'Gomito a ' + Math.round(r.f) + '° in alto') : null,
-  lmLockout: r => r.f < 150 ? F('lockout', 'warn', 'Distendi il braccio', 'Gomito a ' + Math.round(r.f) + '°') : null,
-  leanBack: r => r.peak.torso > 15 ? F('lean', 'warn', 'Non inarcare la schiena', 'Busto indietro di ' + Math.round(r.peak.torso) + '° in alto') : null,
-  hang: r => r.s < 148 ? F('hang', 'warn', 'Braccia tese in basso', 'Gomito a ' + Math.round(r.s) + '° in basso') : null,
-  chinOver: r => r.peak.chin != null && r.peak.chin > 0.02 ? F('top', 'warn', 'Mento sopra la sbarra', 'Mento ' + Math.round(r.peak.chin * 100) + ' cm sotto le mani') : null,
-  kip: r => rng(r, 'hipAng') > 28 ? F('kip', 'warn', 'Niente slancio con le gambe', 'Le anche si muovono di ' + Math.round(rng(r, 'hipAng')) + '°') : null,
-  rowTorso: r => r.peak.torso != null && (r.peak.torso < 35 || r.peak.torso > 80) ? F('torso', 'warn', 'Busto a 45 gradi', 'Busto a ' + Math.round(90 - r.peak.torso) + '° dal pavimento') : null,
-  torsoStill: r => rng(r, 'torso') > 12 ? F('swing', rng(r, 'torso') > 20 ? 'err' : 'warn', 'Busto fermo', 'Il busto si muove di ' + Math.round(rng(r, 'torso')) + '°') : null,
-  rowPull: r => r.f > 105 ? F('rom', 'warn', 'Tira di più, gomito dietro il busto', 'Gomito a ' + Math.round(r.f) + '° in alto') : null,
-  rowStretch: r => r.s < 145 ? F('rom', 'warn', 'Allunga bene il braccio', 'Gomito a ' + Math.round(r.s) + '° in basso') : null,
-  raiseHeight: r => r.f > 0.25 ? F('rom', 'warn', 'Sali fino alla linea delle spalle', 'Polso sotto la spalla di ' + Math.round(r.f * 100) + '% del braccio') : null,
-  raiseTooHigh: r => r.f < -0.35 ? F('high', 'warn', 'Fermati alla linea delle spalle', 'Polso sopra la spalla') : null,
-  uprightHeight: r => r.f > 0.15 ? F('rom', 'warn', 'Gomiti più alti, fino alle spalle', 'Gomito sotto la spalla') : null,
-  flyElbows: r => r.peak.elbow != null && r.peak.elbow > 172 ? F('elbow', 'warn', 'Gomiti leggermente piegati', 'Gomito quasi bloccato in apertura') : null,
-  kneeHigh: r => r.f > 100 ? F('rom', 'warn', 'Ginocchia più in alto', 'Anca a ' + Math.round(r.f) + '° in alto') : null,
-  swing: r => rng(r, 'hipX') > 0.12 ? F('swing', 'warn', 'Niente oscillazioni', 'Il corpo oscilla di ' + Math.round(rng(r, 'hipX') * 100) + ' cm') : null
+  // squat: anca sotto il ginocchio (piega dell'anca sotto la parte alta del ginocchio), talloni a terra, busto non troppo chiuso
+  depthParallel: C(true, r => r.peak.hipBelowKnee == null ? null : r.peak.hipBelowKnee < -0.03 ? F('depth', r.peak.hipBelowKnee < -0.08 ? 'err' : 'warn', 'Scendi sotto il parallelo', 'Profondità: anca ' + Math.round(-r.peak.hipBelowKnee * 100) + ' cm sopra il ginocchio') : null),
+  depth90: C(true, r => r.f > 105 ? F('depth', 'warn', 'Scendi di più', 'Ginocchio a ' + Math.round(r.f) + '°, obiettivo 90°') : null),
+  heels: C(true, r => rng(r, 'heel') > 0.05 ? F('heels', 'warn', 'Talloni a terra', 'Talloni sollevati di ' + Math.round(rng(r, 'heel') * 100) + ' cm') : null),
+  squatLean: C(true, r => r.peak.torso > 58 ? F('torso', 'warn', 'Petto alto', 'Busto inclinato di ' + Math.round(r.peak.torso) + '° in basso') : null),
+  torsoUpright: C(true, r => r.peak.torso > 45 ? F('torso', 'warn', 'Busto più dritto', 'Busto inclinato di ' + Math.round(r.peak.torso) + '°') : null),
+  // squat jump: piegata di almeno un quarto di squat prima di saltare
+  jumpDip: C(true, r => r.f > 140 ? F('dip', 'warn', 'Piegati di più prima di saltare', 'Ginocchio a ' + Math.round(r.f) + '° prima dello stacco') : null),
+  // leg extension: estensione quasi completa, partenza da ginocchio piegato, schiena e bacino fermi sulla panca
+  fullExt: C(true, r => r.f < 155 ? F('rom', 'warn', 'Distendi del tutto le gambe', 'Estensione a ' + Math.round(r.f) + '°, obiettivo 160° o più') : null),
+  extStretch: C(true, r => r.s > 115 ? F('rom', 'warn', 'Torna giù fino a ginocchio piegato', 'Partenza a ' + Math.round(r.s) + '°, obiettivo 90–100°') : null),
+  seatStill: C(false, r => rng(r, 'hipAng') > 15 ? F('hips', 'warn', 'Bacino fermo sulla panca', 'L’anca si muove di ' + Math.round(rng(r, 'hipAng')) + '°') : null),
+  // leg curl sdraiato: almeno 90° di flessione, ritorno quasi disteso, bacino schiacciato sul cuscino
+  curlDeep: C(true, r => r.f > 95 ? F('rom', 'warn', 'Porta i talloni più vicini ai glutei', 'Ginocchio a ' + Math.round(r.f) + '° in alto, obiettivo 90° o meno') : null),
+  legStretch: C(true, r => r.s < 145 ? F('rom', 'warn', 'Distendi quasi del tutto le gambe', 'Ginocchio a ' + Math.round(r.s) + '° in basso') : null),
+  hipsDown: C(false, r => rng(r, 'hipAng') > 15 ? F('hips', 'warn', 'Bacino schiacciato sul cuscino', 'Il bacino si alza di ' + Math.round(rng(r, 'hipAng')) + '°') : null),
+  // stacco rumeno: ginocchia morbide (circa 15° di flessione) e ferme, discesa fino all'allungamento dei femorali, anca chiusa in alto
+  hingeKnees: C(true, r => r.peak.knee != null && r.peak.knee < 135 ? F('knees', 'warn', 'Anca indietro, ginocchia quasi tese', 'Ginocchia piegate a ' + Math.round(r.peak.knee) + '°: diventa uno squat') : null),
+  kneesStill: C(true, r => rng(r, 'knee') > 28 ? F('knees', 'warn', 'Ginocchia ferme, solo l’anca si muove', 'Le ginocchia cambiano di ' + Math.round(rng(r, 'knee')) + '°') : null),
+  hingeDepth: C(true, r => r.f > 125 ? F('rom', 'warn', 'Scendi fino all’allungamento dei femorali', 'Anca a ' + Math.round(r.f) + '° in basso') : null),
+  hingeLockout: C(true, r => r.s < 158 ? F('lockout', 'warn', 'Chiudi l’anca in alto', 'Anca a ' + Math.round(r.s) + '° in alto') : null),
+  standKnee: C(true, r => r.peak.knee != null && r.peak.knee < 130 ? F('knees', 'warn', 'Ginocchio d’appoggio quasi teso', 'Ginocchio a ' + Math.round(r.peak.knee) + '°') : null),
+  freeLeg: C(true, r => r.peak.hipAngO != null && r.peak.hipAngO < 145 ? F('leg', 'warn', 'Gamba libera in linea con il busto', 'Gamba libera a ' + Math.round(r.peak.hipAngO) + '° dal busto') : null),
+  thrustLockout: C(true, r => r.f < 162 ? F('lockout', 'warn', 'Spingi il bacino fino in fondo', 'Anca a ' + Math.round(r.f) + '° in alto, obiettivo 165° o più') : null),
+  // polpacci: tallone sotto il gradino in basso, in alto sulla punta, gamba tesa (niente rimbalzo con il ginocchio)
+  calfBottom: C(true, r => r.s > -0.02 ? F('rom', 'warn', 'Scendi con il tallone sotto il gradino', 'In basso il tallone resta all’altezza della punta') : null),
+  calfTop: C(true, r => r.f < 0.12 ? F('rom', 'warn', 'Sali più in alto sulla punta', 'Tallone alzato poco') : null),
+  calfKnee: C(true, r => rng(r, 'knee') > 15 ? F('knees', 'warn', 'Gamba tesa: sali solo con il polpaccio', 'Il ginocchio si piega di ' + Math.round(rng(r, 'knee')) + '°') : null),
+  // curl: braccio disteso in basso, chiusura completa in alto, gomito fermo al fianco, niente slancio
+  curlBottom: C(true, r => r.s < 145 ? F('rom', 'warn', 'Distendi il braccio in basso', 'Gomito a ' + Math.round(r.s) + '° in basso') : null),
+  curlTop: C(true, r => r.f > 70 ? F('rom', 'warn', 'Sali fino in fondo', 'Gomito a ' + Math.round(r.f) + '° in alto') : null),
+  elbowDrift: C(false, r => rng(r, 'upperArm') > 28 ? F('elbow', 'warn', 'Gomiti fermi', 'Il gomito si sposta di ' + Math.round(rng(r, 'upperArm')) + '°') : null),
+  // (busto dal 3D quando ti vede di fronte: lì il rumore da fermo arriva a 10–11°, misurato sui video reali)
+  torsoSwing: C(false, r => rng(r, 'torso') > (r.t3d ? 18 : 12) ? F('swing', rng(r, 'torso') > (r.t3d ? 26 : 20) ? 'err' : 'warn', 'Niente slancio col busto', 'Il busto oscilla di ' + Math.round(rng(r, 'torso')) + '°') : null),
+  armVertical: C(true, r => rng(r, 'upperArmV') > 20 ? F('elbow', 'warn', 'Braccio fermo e verticale', 'Il braccio si muove di ' + Math.round(rng(r, 'upperArmV')) + '°') : null),
+  // estensioni tricipiti
+  extLockout: C(true, r => r.s < 150 ? F('lockout', 'warn', 'Distendi del tutto il gomito', 'Gomito a ' + Math.round(r.s) + '° in alto') : null),
+  extDeep: C(true, r => r.f > 80 ? F('rom', 'warn', 'Scendi più a fondo', 'Gomito a ' + Math.round(r.f) + '° in basso') : null),
+  elbowUp: C(false, r => rng(r, 'upperArmV') > 22 ? F('elbow', 'warn', 'Gomiti fermi verso l’alto', 'Il braccio si muove di ' + Math.round(rng(r, 'upperArmV')) + '°') : null),
+  // JM press: giù finché l'avambraccio tocca il bicipite
+  jmDepth: C(true, r => r.f > 80 ? F('rom', 'warn', 'Scendi finché l’avambraccio tocca il bicipite', 'Gomito a ' + Math.round(r.f) + '° in basso') : null),
+  // distensioni e piegamenti
+  pressLockout: C(true, r => r.s < 152 ? F('lockout', 'warn', 'Distendi le braccia', 'Gomito a ' + Math.round(r.s) + '° in alto') : null),
+  pressDepth: C(true, r => r.f > 100 ? F('rom', 'warn', 'Scendi fino al petto', 'Gomito a ' + Math.round(r.f) + '° in basso') : null),
+  pushDepth: C(true, r => r.f > 100 ? F('rom', 'warn', 'Scendi di più, petto vicino a terra', 'Gomito a ' + Math.round(r.f) + '° in basso') : null),
+  // corpo in linea: il bacino non cade verso terra e non sale (spalle, anca e caviglia allineate)
+  bodyLine: C(true, r => {
+    const d = r.aux.hipDev; if (!d) return null;
+    if (d.max > 0.08) return F('line', d.max > 0.14 ? 'err' : 'warn', 'Addome contratto, bacino in linea', 'Il bacino cade verso terra');
+    if (d.min < -0.1) return F('line', 'warn', 'Abbassa il bacino in linea', 'Il bacino sale troppo');
+    return null;
+  }),
+  // dip: giù finché il braccio è parallelo al pavimento, non oltre; busto dritto per i tricipiti
+  dipDepth: C(true, r => r.peak.shElev != null && r.peak.shElev > 0.15 ? F('rom', 'warn', 'Scendi fino al braccio parallelo', 'In basso la spalla resta sopra il gomito') : null),
+  dipTooDeep: C(true, r => r.peak.shElev != null && r.peak.shElev < -0.4 ? F('deep', 'warn', 'Non scendere oltre il parallelo', 'La spalla scende molto sotto il gomito') : null),
+  dipTorso: C(true, r => r.peak.torso > 35 ? F('torso', 'warn', 'Busto più dritto', 'Busto inclinato di ' + Math.round(r.peak.torso) + '°') : null),
+  // spinte sopra la testa
+  ohLockout: C(true, r => r.f < 158 ? F('lockout', 'warn', 'Blocca le braccia in alto', 'Gomito a ' + Math.round(r.f) + '° in alto') : null),
+  lmLockout: C(true, r => r.f < 150 ? F('lockout', 'warn', 'Distendi il braccio', 'Gomito a ' + Math.round(r.f) + '°') : null),
+  leanBack: C(true, r => r.aux.lean && r.aux.lean.min < -12 ? F('lean', 'warn', 'Non inclinarti indietro', 'Busto indietro di ' + Math.round(-r.aux.lean.min) + '°') : null),
+  // trazioni: braccia tese in basso, mento sopra le mani, niente slancio
+  hang: C(true, r => r.s < 148 ? F('hang', 'warn', 'Braccia tese in basso', 'Gomito a ' + Math.round(r.s) + '° in basso') : null),
+  chinOver: C(true, r => r.peak.chin != null && r.peak.chin > 0.03 ? F('top', 'warn', 'Mento sopra la sbarra', 'Mento ' + Math.round(r.peak.chin * 100) + ' cm sotto le mani') : null),
+  kip: C(false, r => rng(r, 'hipAng') > 28 ? F('kip', 'warn', 'Niente slancio con le gambe', 'Le anche si muovono di ' + Math.round(rng(r, 'hipAng')) + '°') : null),
+  // rematori: busto fermo all'inclinazione giusta, tirata completa, allungamento in basso
+  rowTorso: C(true, r => r.peak.torso != null && (r.peak.torso < 35 || r.peak.torso > 75) ? F('torso', 'warn', 'Busto a 45 gradi', 'Busto a ' + Math.round(90 - r.peak.torso) + '° dal pavimento') : null),
+  tbarTorso: C(true, r => r.peak.torso != null && r.peak.torso < 30 ? F('torso', 'warn', 'Piegati di più in avanti', 'Busto a ' + Math.round(90 - r.peak.torso) + '° dal pavimento') : null),
+  torsoStill: C(false, r => rng(r, 'torso') > (r.t3d ? 18 : 12) ? F('swing', rng(r, 'torso') > (r.t3d ? 26 : 20) ? 'err' : 'warn', 'Busto fermo', 'Il busto si muove di ' + Math.round(rng(r, 'torso')) + '°') : null),
+  rowPull: C(true, r => r.f > 100 ? F('rom', 'warn', 'Tira di più, gomito oltre il busto', 'Gomito a ' + Math.round(r.f) + '° in alto') : null),
+  rowStretch: C(true, r => r.s < 145 ? F('rom', 'warn', 'Allunga bene il braccio', 'Gomito a ' + Math.round(r.s) + '° in basso') : null),
+  // alzate laterali: fino alla linea delle spalle, non oltre, senza slancio e senza alzare le spalle
+  abdHeight: C(true, r => r.f < 72 ? F('rom', 'warn', 'Sali fino alla linea delle spalle', 'Braccio aperto a ' + Math.round(r.f) + '°, obiettivo 80–90°') : null),
+  abdTooHigh: C(true, r => r.f > 115 ? F('high', 'warn', 'Fermati alla linea delle spalle', 'Braccio a ' + Math.round(r.f) + '°') : null),
+  shrug: C(true, r => r.start.neck != null && r.peak.neck != null && r.start.neck > 0.05 && r.peak.neck < r.start.neck * 0.7 ? F('shrug', 'warn', 'Spalle basse, lontane dalle orecchie', 'Le spalle salgono verso le orecchie') : null),
+  rearHeight: C(true, r => r.f > 0.25 ? F('rom', 'warn', 'Apri fino alla linea delle spalle', 'Polso sotto la spalla di ' + Math.round(r.f * 100) + '% del braccio') : null),
+  yReach: C(true, r => r.f > -0.1 ? F('rom', 'warn', 'Braccia in linea con il busto, a Y', 'Le braccia salgono poco') : null),
+  uprightHeight: C(true, r => r.f > 0.15 ? F('rom', 'warn', 'Gomiti più alti, fino alle spalle', 'Gomito sotto la spalla') : null),
+  uprightTooHigh: C(true, r => r.f < -0.2 ? F('high', 'warn', 'Gomiti all’altezza delle spalle, non sopra', 'Gomito sopra la spalla') : null),
+  // croci: gomiti leggermente piegati e fermi, apertura fino all'allungamento del petto
+  flyDepth: C(false, r => r.f < 125 ? F('rom', 'warn', 'Apri di più, fino all’allungamento del petto', 'Braccia aperte a ' + Math.round(r.f) + '°') : null),
+  flyElbows: C(false, r => {
+    const e = r.aux.elbow; if (!e) return null;
+    if (e.max > 175) return F('elbow', 'warn', 'Gomiti leggermente piegati', 'Gomito bloccato in apertura');
+    if (e.min < 120) return F('elbow', 'warn', 'Gomiti fermi: non diventa una distensione', 'Il gomito si chiude fino a ' + Math.round(e.min) + '°');
+    return null;
+  }),
+  // addome
+  kneeHigh: C(true, r => r.f > 95 ? F('rom', 'warn', 'Ginocchia più in alto', 'Anca a ' + Math.round(r.f) + '° in alto') : null),
+  swing: C(false, r => rng(r, 'hipX') > 0.12 ? F('swing', 'warn', 'Niente oscillazioni', 'Il corpo oscilla di ' + Math.round(rng(r, 'hipX') * 100) + ' cm') : null),
+  crunchTop: C(true, r => r.f < 18 ? F('rom', 'warn', 'Stacca bene le scapole da terra', 'Busto alzato di ' + Math.round(r.f) + '°') : null),
+  crunchSitup: C(true, r => r.f > 60 ? F('rom', 'warn', 'Fermati quando le scapole si staccano', 'Busto alzato di ' + Math.round(r.f) + '°: diventa un sit-up') : null)
 };
 
-// misure ausiliarie calcolate a ogni fotogramma (per il lato s)
-function auxOf(w, img, s, aspect = 16 / 9) {
-  const o = {};
-  o.torso = torsoFromVertical(w);
-  o.hipAng = angle(w[s.sh], w[s.hip], w[s.kn]);
-  o.knee = angle(w[s.hip], w[s.kn], w[s.an]);
-  o.elbow = angle(w[s.sh], w[s.el], w[s.wr]);
-  o.upperArm = angle(w[s.hip], w[s.sh], w[s.el]);
-  o.upperArmV = angleVec(sub(w[s.el], w[s.sh]), UP);
-  o.line = angle(w[s.sh], w[s.hip], w[s.an]);
-  o.heel = w[s.toe].y - w[s.heel].y;
-  o.ankLy = w[L.lAn].y; o.ankRy = w[L.rAn].y; o.ankLx = w[L.lAn].x; o.ankRx = w[L.rAn].x; o.ankLz = w[L.lAn].z || 0; o.ankRz = w[L.rAn].z || 0;
-  o.kneeL = angle(w[L.lHip], w[L.lKn], w[L.lAn]); o.kneeR = angle(w[L.rHip], w[L.rKn], w[L.rAn]);
+// misure ausiliarie calcolate a ogni fotogramma (per il lato s) sui punti scelti (P) e sull'immagine (img)
+function auxOf(P, img, s, ctx) {
+  const o = {}, k = ctx.sideKey;
+  // busto: visto di fronte l'inclinazione avanti-indietro non si vede nell'immagine, si prende dal 3D
+  o.torso = ctx.torsoW != null ? ctx.torsoW : angleVec(sub(P[s.sh], P[s.hip]), UP);
+  if (ctx.facing) o.lean = Math.atan2(ctx.facing * (P[s.sh].x - P[s.hip].x), P[s.hip].y - P[s.sh].y) * 180 / Math.PI;
+  // visto di fronte o di schiena la flessione dell'anca va verso la fotocamera: si prende dal 3D
+  o.hipAng = ctx.W ? angle(ctx.W[s.sh], ctx.W[s.hip], ctx.W[s.kn]) : angle(P[s.sh], P[s.hip], P[s.kn]);
+  o.knee = angle(P[s.hip], P[s.kn], P[s.an]);
+  o.elbow = angle(P[s.sh], P[s.el], P[s.wr]);
+  o.upperArm = angle(P[s.hip], P[s.sh], P[s.el]);
+  o.upperArmV = angleVec(sub(P[s.el], P[s.sh]), UP);
+  o.shElev = (P[s.el].y - P[s.sh].y) / Math.max(1e-6, dist(P[s.sh], P[s.el]));
+  // bacino rispetto alla linea spalla-caviglia: positivo = verso terra (y in basso), in lunghezze della linea
+  { const a = P[s.sh], b = P[s.an], h = P[s.hip], lx = b.x - a.x, ly = b.y - a.y, len = Math.hypot(lx, ly) || 1e-6;
+    const cr = (lx * (h.y - a.y) - ly * (h.x - a.x)) / len; o.hipDev = (lx >= 0 ? cr : -cr) / len; }
+  const os = SIDE[OTHER[k] || 'R'];
+  o.hipAngO = angle(P[os.sh], P[os.hip], P[os.kn]);
+  // metri per unità: 1 nel 3D, dalla lunghezza di busto + coscia + tibia (circa 1,4 m) nel 2D
+  const m = ctx.m;
+  o.heel = (P[s.toe].y - P[s.heel].y) * m;
+  o.ankLy = P[L.lAn].y * m; o.ankRy = P[L.rAn].y * m; o.ankLx = P[L.lAn].x * m; o.ankRx = P[L.rAn].x * m; o.ankLz = (P[L.lAn].z || 0) * m; o.ankRz = (P[L.rAn].z || 0) * m;
+  o.kneeL = angle(P[L.lHip], P[L.lKn], P[L.lAn]); o.kneeR = angle(P[L.rHip], P[L.rKn], P[L.rAn]);
   if (img) {
-    // scala da busto + coscia + tibia nell'immagine (circa 1,4 m): resta stabile anche quando ti abbassi
-    // coordinate dell'immagine in unità di altezza del fotogramma (x va moltiplicata per larghezza/altezza)
-    const d2 = (a, b) => Math.hypot((a.x - b.x) * aspect, a.y - b.y);
-    const seg = Math.max(0.05, d2(img[s.sh], img[s.hip]) + d2(img[s.hip], img[s.kn]) + d2(img[s.kn], img[s.an]));
-    const scale = 1.4 / seg;
-    // positivo = anca più bassa del ginocchio (immagine: y verso il basso), in metri circa
-    o.hipBelowKnee = (img[s.hip].y - img[s.kn].y) * scale;
-    o.chin = (img[L.nose].y - mid(img[L.lWr], img[L.rWr]).y) * scale;
-    o.hipX = mid(img[L.lHip], img[L.rHip]).x * aspect * scale;
-    o.footX = mid(img[L.lAn], img[L.rAn]).x * aspect * scale;
+    const I = ctx.I, mi = ctx.mi;
+    // positivo = anca più bassa del ginocchio, in metri circa
+    o.hipBelowKnee = (I[s.hip].y - I[s.kn].y) * mi;
+    // mento sopra le mani: bocca rispetto ai polsi (positivo = bocca sotto)
+    o.chin = (mid(I[L.mouthL], I[L.mouthR]).y - mid(I[L.lWr], I[L.rWr]).y) * mi;
+    o.hipX = mid(I[L.lHip], I[L.rHip]).x * mi;
+    o.footX = (!ctx.feetMove && ((img[L.lAn].visibility ?? 1) > 0.5 || (img[L.rAn].visibility ?? 1) > 0.5) ? mid(I[L.lAn], I[L.rAn]).x : I[s.hip].x) * mi;
+    // distanza verticale spalla-orecchio in larghezze di spalle (si accorcia se alzi le spalle)
+    o.neck = (I[s.sh].y - I[s.ear].y) / Math.max(1e-6, dist(I[L.lSh], I[L.rSh]));
   }
   return o;
 }
@@ -287,38 +395,59 @@ export class RepCounter {
     this.minAmp = fam.minAmp; this.state = 'rest'; this.samples = []; this.partials = [];
     this.filter = new OneEuro(opts.minCutoff ?? 1.2, opts.beta ?? 0.04);
     this.restBuf = []; this.tail = []; this.restTail = []; this.lastNearT = null; this.prevEnd = null; this.calibrated = false;
-    this.maxJump = fam.minAmp * 1.5; this.spikes = 0;
+    this.maxJump = fam.minAmp * 1.5; this.spikes = 0; this.med = new Median(3);
   }
   // parte dalla posizione in cui sei fermo adesso (se è dal lato del riposo), con l'ampiezza attesa
   anchor(v) {
     const r = this.fam.range; if (!r || !Number.isFinite(v)) return;
     const span = r[1] - r[0];
-    if (Math.abs(v - r[0]) <= Math.abs(v - r[1])) { this.a0 = v; this.a1 = v + span; }
+    if ((v - r[0]) / span < 0.5) { this.a0 = v; this.a1 = v + span; } else this.needRest = true;
   }
   p(v) { return (v - this.a0) / ((this.a1 - this.a0) || 1e-6); }
   // v grezzo, t in secondi, aux = misure ausiliarie. Restituisce una ripetizione completata, una parziale o null
   push(v, t, aux) {
     if (!Number.isFinite(v)) return null;
     // un punto del corpo che salta da un fotogramma all'altro è un errore di MediaPipe, non un movimento
-    if (this.filter.x != null && Math.abs(v - this.filter.x) > this.maxJump && this.spikes < 4) { this.spikes++; return null; }
-    this.spikes = 0;
+    // (il salto massimo cresce con il tempo tra due fotogrammi: a 15 fps una trazione veloce cambia il gomito di 80° in un fotogramma)
+    const dtj = this.filter.t != null ? Math.max(1 / 30, t - this.filter.t) : 1 / 30;
+    if (this.filter.x != null && Math.abs(v - this.filter.x) > this.maxJump * dtj * 30 * 1.4 && this.spikes < 4) { this.spikes++; return null; }
+    this.spikes = 0; v = this.med.f(v);
     const x = this.filter.f(v, t); if (x == null || !Number.isFinite(x)) return null;
     this.last = x; const p = this.p(x); this.lastP = p;
+    if (this.needRest) { if (p < 0.12) this.needRest = false; return null; }
     if (this.state === 'rest') {
       // aggiorna la posizione di riposo quando sei fermo vicino a essa
       this.restBuf.push({ t, x }); while (this.restBuf.length && t - this.restBuf[0].t > 1) this.restBuf.shift();
-      if (this.restBuf.length > 5) {
+      // fermo davvero: almeno 0,7 secondi di valori vicini (non i primi fotogrammi dopo una ripetizione)
+      if (this.restBuf.length > 5 && t - this.restBuf[0].t > 0.7) {
         const xs = this.restBuf.map(o => o.x), lo = Math.min(...xs), hi = Math.max(...xs);
-        const still = Math.abs(hi - lo) < this.minAmp * 0.12;
+        const still = Math.abs(hi - lo) < this.minAmp * 0.2;
         if (still && p < 0.35) { const m = xs.reduce((a, b) => a + b, 0) / xs.length; const span = this.a1 - this.a0; this.a0 = m; this.a1 = m + span; }
       }
       if (p < 0.12) this.lastNearT = t;
       this.tail.push({ t, x, p, aux }); while (this.tail.length && t - this.tail[0].t > 1.5) this.tail.shift();
-      if (p > 0.2) { this.state = 'out'; this.samples = []; this.restTail = this.tail.slice(0, -1); this.tail = []; this.tLeave = this.lastNearT ?? t; this.startVal = this.a0; }
+      if (p > 0.2) { this.state = 'out'; this.samples = []; this.restTail = this.tail.slice(0, -1); this.tail = []; this.restBuf = []; this.tLeave = this.lastNearT ?? t; this.startVal = this.a0; this.pMax = 0; this.retMin = null; }
     }
     if (this.state === 'out') {
       this.samples.push({ t, x, p, aux });
       if (p < 0.12 && this.samples.length > 2) return this._close(t);
+      // ritorno non completo ma chiaro: dopo il punto lontano sei tornato indietro di almeno il 70% e riparti.
+      // Succede nelle serie continue, quando non distendi del tutto tra una ripetizione e l'altra (visto sui video reali)
+      this.pMax = Math.max(this.pMax ?? 0, p);
+      if (this.pMax > 0.62 && p < this.pMax * 0.3) {
+        if (this.retMin == null || p < this.retMin.p) this.retMin = { p, x, t };
+        else if (p > this.retMin.p + 0.08) {
+          const m = this.retMin, cut = this.samples.findIndex(o => o.t === m.t);
+          const rest = cut >= 0 ? this.samples.slice(cut + 1) : [];
+          if (cut >= 0) this.samples = this.samples.slice(0, cut + 1);
+          // il riposo si avvicina a dove torni davvero
+          this.a0 += (m.x - this.a0) * 0.5; const span = this.a1 - this.a0;
+          const r = this._close(m.t);
+          // la ripetizione successiva è già partita
+          this.a1 = this.a0 + span; this.state = 'out'; this.samples = rest; this.restTail = []; this.tLeave = m.t; this.startVal = this.a0; this.pMax = 0; this.retMin = null;
+          return r;
+        }
+      }
       if (t - this.tLeave > 20) { this.state = 'rest'; this.samples = []; }
     }
     return null;
@@ -338,12 +467,16 @@ export class RepCounter {
     let a1 = iA; while (a1 < iMax && v[a1 + 1] > thA) a1++;
     let r0 = iR; while (r0 > a1 && v[r0 - 1] < thR) r0--;
     let r1 = iR; while (r1 < S.length - 1 && v[r1 + 1] < thR) r1++;
-    const tA0 = S[a0].t, tA1 = S[a1].t, tR0 = S[r0].t, tR1 = r1 >= S.length - 1 ? t : S[r1].t;
+    // la ripetizione si chiude al 12% dal riposo, mentre ti stai ancora muovendo: il tratto che manca si stima
+    // dalla velocità finale (frenata costante: tempo = 2 × distanza / velocità). Senza questo la discesa del curl risultava 1,3" invece di 2"
+    const n = S.length; let j = n - 1; while (j > 0 && S[n - 1].t - S[j - 1].t <= 0.3) j--;
+    const vEnd = n > 3 && j < n - 1 ? (S[n - 1].p - S[j].p) / Math.max(1e-3, S[n - 1].t - S[j].t) : 0;
+    const extra = vEnd < -0.05 ? Math.min(0.8, 2 * Math.max(0, S[n - 1].p) / -vEnd) : 0;
+    const tA0 = S[a0].t, tA1 = S[a1].t, tR0 = S[r0].t, tR1 = r1 >= S.length - 1 ? t + extra : S[r1].t;
     const restPause = this.prevEnd != null ? Math.max(0, tA0 - this.prevEnd) : null;
     const rep = { tStart: tA0, tEnd: tR1, away: tA1 - tA0, back: tR1 - tR0, farPause: Math.max(0, tR0 - tA1), s: this.startVal, f: farVal, amp, maxP, restPause, samples: S.slice(a0, r1 + 1) };
     this.prevEnd = tR1;
     if (amp < this.minAmp * 0.6) return null;
-    // ampiezza più corta del previsto: dopo due parziali simili ricalibra e le conta
     if (maxP < 0.62) {
       // ampiezza più corta del previsto: solo dopo tre ripetizioni uguali, ampie e controllate la prendo come la tua ampiezza
       rep.partial = true; this.partials.push(rep);
@@ -359,7 +492,7 @@ export class RepCounter {
     this.a1 = this.a1 + (farVal - this.a1) * 0.35; this.calibrated = true; this.partials = [];
     return rep;
   }
-  reset() { this.state = 'rest'; this.samples = []; this.tail = []; this.restTail = []; this.partials = []; this.prevEnd = null; this.spikes = 0; this.filter.reset(); this.lastNearT = null; }
+  reset() { this.state = 'rest'; this.samples = []; this.tail = []; this.restTail = []; this.partials = []; this.prevEnd = null; this.spikes = 0; this.filter.reset(); this.med.reset(); this.lastNearT = null; this.needRest = false; }
 }
 
 /* ---------- oscillazione (rotazioni): conta i passaggi da un lato all’altro ---------- */
@@ -376,11 +509,13 @@ class OscCounter {
     }
     return null;
   }
+  anchor() {}
   reset() { this.side = 0; this.filter.reset(); }
 }
 
-/* ---------- serie: unisce i due lati, riconosce inizio e fine serie, calcola tempi e errori ---------- */
-export const DEFAULTS = { idleEnd: 7, lostEnd: 3, sideWait: 45, mergeWin: 0.7, visMin: 0.6, armDelay: 1.5, moveMax: 0.35, aspect: 16 / 9 };
+/* ---------- serie: riconosce inizio e fine serie, calcola tempi e errori ---------- */
+export const DEFAULTS = { idleEnd: 7, lostEnd: 3, sideWait: 45, mergeWin: 0.7, visMin: 0.5, armDelay: 1.2, moveMax: 0.35, aspect: 16 / 9 };
+const VIEW_IT = { side: 'di lato', front: 'di fronte', '3q': 'di tre quarti' };
 
 export class SetTracker {
   // ex = voce del piano {id, n, t, side, rir, r, kg...}
@@ -392,75 +527,147 @@ export class SetTracker {
     const f = this.fam;
     this.counters = f.timeOnly ? {} : f.oscillation ? { C: new OscCounter(f) } : f.center ? { C: new RepCounter(f) } : { L: new RepCounter(f), R: new RepCounter(f) };
     this.reps = []; this.partials = 0; this.pending = null; this.started = null; this.lastRepT = null; this.lastPoseT = null; this.ended = false; this.spoken = {};
-    this.aux = { L: {}, R: {} }; this.sideSeen = { L: 0, R: 0 };
+    this.sideSeen = { L: 0, R: 0 };
     this.armed = false; this.canArm = this.canArm ?? true; this.stableSince = null; this.hist = []; this.lead = null;
+    this.mode = null; this.view = null; this.ratio = null; this.facing = 0; this.armFilter = new OneEuro(1.0, 0.02); this.armMed = new Median(5); this.hxMed = new Median(5); this.bodyLen = null; this.armLead = null; this.torsoF = new OneEuro(1.5, 0.01); this.torsoT = null; this.hinted = this.hinted || false;
   }
+  // 2D quando la fotocamera vede il movimento di piatto, altrimenti 3D
+  _decide(img) {
+    if (!img) return { mode: '3d', view: null };
+    // rapporto mediato nel tempo, con isteresi: un punto nascosto che vaga non deve cambiare la vista
+    const { ratio } = viewOf(img, this.o.aspect);
+    this.ratio = this.ratio == null ? ratio : this.ratio * 0.9 + ratio * 0.1;
+    const prev = this.view, rr = this.ratio;
+    const view = prev === 'side' ? (rr < 0.38 ? 'side' : rr > 0.5 ? 'front' : '3q') : prev === 'front' ? (rr > 0.44 ? 'front' : rr < 0.32 ? 'side' : '3q') : (rr < 0.32 ? 'side' : rr > 0.5 ? 'front' : '3q');
+    const plane = this.fam.plane;
+    const use2d = this.cfg.anyPlane ? view !== null : plane === 'sag' ? view !== 'front' : view !== 'side';
+    return { mode: use2d ? '2d' : '3d', view };
+  }
+  _points(w, img) { return this.mode === '2d' && img ? flat(img, this.o.aspect) : w; }
+  _ctx(P, img, k, w) {
+    const ctx = { sideKey: k, facing: this.facing, m: 1, W: this.view === 'front' && w ? w : null, feetMove: this.fam.feetMove };
+    // busto dal 3D (vista di fronte): filtrato, un oscillazione vera dura quasi un secondo, il tremolio di MediaPipe no
+    if (ctx.W) { if (this.torsoT !== this.frameT) { this.torsoT = this.frameT; this.torsoV = this.torsoF.f(torsoFromVertical(w), this.frameT); } ctx.torsoW = this.torsoV; }
+    const s = SIDE[k] || SIDE.L;
+    if (this.mode === '2d') { if (this.m0 == null) { const seg = dist(P[s.sh], P[s.hip]) + dist(P[s.hip], P[s.kn]) + dist(P[s.kn], P[s.an]); this.m0 = 1.4 / Math.max(0.05, seg); } ctx.m = this.m0; }
+    if (img) {
+      ctx.I = flat(img, this.o.aspect);
+      if (this.mi0 == null) { const seg = dist(ctx.I[s.sh], ctx.I[s.hip]) + dist(ctx.I[s.hip], ctx.I[s.kn]) + dist(ctx.I[s.kn], ctx.I[s.an]); this.mi0 = 1.4 / Math.max(0.05, seg); }
+      ctx.mi = this.mi0;
+    }
+    return ctx;
+  }
+  _sideVis(img, k) { return img ? vis(img, this.fam.ids.map(n => SIDE[k][n])) : 1; }
   // conta solo dopo che sei rimasto fermo in posizione per un attimo, con tutto il corpo inquadrato
   _arming(w, img, t) {
     if (!this.canArm) { this.stableSince = null; return false; }
+    const okFrame = img ? framing(img, this.fam.need).ok : true;
+    if (!okFrame) { this.stableSince = null; this.hist = []; this.armFilter.reset(); return false; }
+    const d = this._decide(img);
+    if (this.mode !== d.mode) { this.mode = d.mode; this.hist = []; this.armFilter.reset(); }
+    this.view = d.view;
+    const P = this._points(w, img);
     let lead = 'C', v;
-    if (this.fam.center) v = this.fam.center(w);
+    if (this.fam.center) v = this.fam.center(P);
     else {
-      const sv = k => img ? vis(img, this.fam.ids.map(n => SIDE[k][n])) : 1;
-      lead = sv('L') >= sv('R') ? 'L' : 'R';
-      if (sv(lead) < this.o.visMin) { this.stableSince = null; this.hist = []; return false; }
-      v = this.fam.signal(w, SIDE[lead], img);
+      // lato da seguire: il più visibile, ma si cambia solo con un margine chiaro (di fronte i due lati si equivalgono)
+      const vL = this._sideVis(img, 'L'), vR = this._sideVis(img, 'R');
+      lead = this.armLead && Math.abs(vL - vR) < 0.15 ? this.armLead : vL >= vR ? 'L' : 'R';
+      if (lead !== this.armLead) { this.armLead = lead; this.armFilter.reset(); this.armMed.reset(); this.hist = []; }
+      if (this._sideVis(img, lead) < 0.4) { this.stableSince = null; this.hist = []; return false; }
+      v = this.fam.signal(P, SIDE[lead]);
     }
-    const hx = img ? mid(img[L.lHip], img[L.rHip]).x : 0;
-    this.hist.push({ t, v, hx, lead }); while (this.hist.length && t - this.hist[0].t > this.o.armDelay) this.hist.shift();
-    const okFrame = img ? framing(img).ok : true;
+    if (!Number.isFinite(v)) return false;
+    const fv = this.armFilter.f(this.armMed.f(v), t);
+    // quanto si sposta il bacino, in lunghezze del busto nell'immagine (vale in piedi e sdraiato)
+    let hx = 0;
+    if (img) {
+      const I = flat(img, this.o.aspect), vL = img[L.lHip].visibility ?? 1, vR = img[L.rHip].visibility ?? 1;
+      const hp = vL > 0.5 && vR > 0.5 ? mid(I[L.lHip], I[L.rHip]) : vL >= vR ? I[L.lHip] : I[L.rHip];
+      // scala del corpo: busto + coscia, o la larghezza delle spalle se busto e cosce puntano verso la fotocamera
+      const s = SIDE[lead === 'R' ? 'R' : 'L'], len = Math.max(dist(I[s.sh], I[s.hip]) + dist(I[s.hip], I[s.kn]), 2.5 * dist(I[L.lSh], I[L.rSh]));
+      hx = this.hxMed.f(hp.x); this.bodyLen = this.bodyLen == null ? len : this.bodyLen * 0.95 + len * 0.05;
+    }
+    this.hist.push({ t, v: fv, hx, lead }); while (this.hist.length && t - this.hist[0].t > this.o.armDelay) this.hist.shift();
     const vs = this.hist.filter(o => o.lead === lead).map(o => o.v), hs = this.hist.map(o => o.hx);
-    const still = okFrame && vs.length >= 5 && Math.max(...vs) - Math.min(...vs) < this.fam.minAmp * 0.25 && Math.max(...hs) - Math.min(...hs) < 0.03;
-    if (!still) { this.stableSince = null; return false; }
+    const still = vs.length >= 5 && Math.max(...vs) - Math.min(...vs) < this.fam.minAmp * 0.35 && (Math.max(...hs) - Math.min(...hs)) / Math.max(0.05, this.bodyLen || 1) < 0.1;
+    // e nella posizione di partenza (braccia distese nel curl, in piedi nello squat…), non a metà movimento
+    const r0 = this.fam.range, startOf = x => (x - r0[0]) / (r0[1] - r0[0]) < 0.5;
+    // a un lato basta che sia in posizione il lato che lavorerà (l'altro può essere appoggiato dove vuole)
+    const atStart = !r0 || this.fam.oscillation || startOf(fv) || (this.cfg.side && lead !== 'C' && startOf(this.fam.signal(P, SIDE[OTHER[lead]])));
+    if (!still || !atStart) { this.stableSince = null; return false; }
     if (this.stableSince == null) this.stableSince = t;
     if (t - this.stableSince < this.o.armDelay * 0.5) return false;
-    this.armed = true; this.lead = lead;
-    for (const [k, c] of Object.entries(this.counters)) {
-      c.reset();
-      if (c.anchor) c.anchor(this.fam.center ? this.fam.center(w) : this.fam.signal(w, SIDE[k], img));
-    }
+    this._arm(P, img, lead, fv);
     return true;
   }
+  // pronto: azzera i contatori e li ancora alla posizione attuale
+  _arm(P, img, lead, leadVal) {
+    this.armed = true; this.lead = lead; this.m0 = null; this.mi0 = null;
+    if (img) this._ctx(P, img, lead === 'C' ? 'L' : lead);
+    // verso dove guardi (per capire se il busto va avanti o indietro): naso rispetto alle spalle, solo di lato
+    if (img && this.mode === '2d' && this.view === 'side') { const I = flat(img, this.o.aspect), dx = I[L.nose].x - mid(I[L.lSh], I[L.rSh]).x; this.facing = Math.abs(dx) > 0.01 ? Math.sign(dx) : 0; }
+    for (const [k, c] of Object.entries(this.counters)) {
+      c.reset();
+      // il lato seguito parte dal valore filtrato dell'attesa (un fotogramma sbagliato non sposta il punto di partenza)
+      if (c.anchor) c.anchor(leadVal != null && (k === lead || k === 'C') ? leadVal : this.fam.center ? this.fam.center(P) : this.fam.signal(P, SIDE[k]));
+    }
+  }
+  // per le prove su video già registrati: considera pronto subito (scelta di vista e lato come nell'attesa)
+  armNow(w, img) {
+    const d = this._decide(img); this.mode = d.mode; this.view = d.view;
+    const lead = this.fam.center ? 'C' : this._sideVis(img, 'L') >= this._sideVis(img, 'R') ? 'L' : 'R';
+    this._arm(this._points(w, img), img, lead);
+  }
   get timeOnly() { return !!this.fam.timeOnly; }
+  // controlli di ampiezza affidabili solo con la vista giusta (2D sul piano del movimento)
+  get romOk() { return this.mode === '2d'; }
   // un fotogramma: w = world landmarks, img = image landmarks, t secondi. Restituisce eventi
   frame(w, img, t) {
     const ev = [];
     if (this.fam.timeOnly || this.ended) return ev;
+    this.frameT = t;
     if (!w) { if (this.reps.length && this.lastPoseT != null && t - this.lastPoseT > this.o.lostEnd) ev.push(...this._end(t, 'persa')); return ev; }
     this.lastPoseT = t;
-    if (!this.armed) { if (this._arming(w, img, t)) ev.push({ type: 'armed', t }); return ev; }
+    if (!this.armed) {
+      if (this._arming(w, img, t)) {
+        ev.push({ type: 'armed', t, view: this.view, mode: this.mode });
+        const want = this.cfg.view, got = this.view && VIEW_IT[this.view];
+        if (!this.hinted && want && got && want !== got && !(this.cfg.anyPlane)) { this.hinted = true; ev.push({ type: 'viewHint', want, got }); }
+      }
+      return ev;
+    }
     // prima della prima ripetizione: se esci dall'inquadratura o cammini via, si riparte da capo
-    if (!this.reps.length && img && !framing(img).ok) { this.armed = false; this.stableSince = null; this.hist = []; ev.push({ type: 'disarmed', t }); return ev; }
+    if (!this.reps.length && img && !framing(img, this.fam.need).ok) { this.armed = false; this.stableSince = null; this.hist = []; ev.push({ type: 'disarmed', t }); return ev; }
+    const P = this._points(w, img);
     const done = [];
     if (this.fam.center) {
-      const ok = this.fam.cids.every(i => (img ? img[i].visibility ?? 1 : 1) >= this.o.visMin);
-      if (ok) { const r = this.counters.C.push(this.fam.center(w), t, auxOf(w, img, SIDE.L, this.o.aspect)); if (r) done.push(Object.assign(r, { from: 'C' })); }
+      // segnale unico (croci, rotazioni): i punti servono tutti, ma quando ruoti uno è in parte coperto
+      const ok = this.fam.cids.every(i => (img ? img[i].visibility ?? 1 : 1) >= 0.3);
+      if (ok) { const r = this.counters.C.push(this.fam.center(P), t, auxOf(P, img, SIDE.L, this._ctx(P, img, 'L', w))); if (r) done.push(Object.assign(r, { from: 'C' })); }
     } else {
       for (const k of ['L', 'R']) {
-        const s = SIDE[k], ids = this.fam.ids.map(n => s[n]);
-        const v = img ? vis(img, ids) : 1;
+        const v = this._sideVis(img, k);
         this.sideSeen[k] = this.sideSeen[k] * 0.9 + v * 0.1;
-        if (v < this.o.visMin) continue;
-        const a = auxOf(w, img, s, this.o.aspect);
-        const r = this.counters[k].push(this.fam.signal(w, s, img), t, a);
+        // a due lati si segue solo il lato meglio visibile: l'altro, nascosto, ha punti che si muovono da soli
+        if (!this.cfg.side && k !== this.lead) continue;
+        if (v < (k === this.lead ? 0.3 : this.o.visMin)) continue;
+        const r = this.counters[k].push(this.fam.signal(P, SIDE[k]), t, auxOf(P, img, SIDE[k], this._ctx(P, img, k, w)));
         if (r) done.push(Object.assign(r, { from: k }));
+      }
+      // il lato seguito non si vede più ma l'altro sì (ti sei girato): passa all'altro, tra una ripetizione e l'altra
+      if (!this.cfg.side && this.sideSeen[OTHER[this.lead]] - this.sideSeen[this.lead] > 0.3 && this.counters[this.lead].state === 'rest') {
+        this.lead = OTHER[this.lead]; this.counters[this.lead].reset(); this.counters[this.lead].anchor(this.fam.signal(P, SIDE[this.lead]));
       }
     }
     for (const r of done) {
-      // a due lati conta il lato meglio visibile; l'altro solo se il primo non si vede
-      if (!this.cfg.side && this.lead && this.lead !== 'C' && r.from !== this.lead && (this.sideSeen[this.lead] || 0) >= this.o.visMin) continue;
       // ti sei spostato con tutto il corpo (camminata, aggiustamento): non è una ripetizione
       // (i piedi restano fermi in tutti gli esercizi tranne affondi, salti e quelli appesi alla sbarra)
       if (!r.partial && !this.cfg.legSide && !this.cfg.expl && !this.fam.oscillation && !['pull', 'kneeraise'].includes(this.cfg.f) && r.samples.length) {
         const fx = r.samples.map(o => o.aux && o.aux.footX).filter(Number.isFinite);
         if (fx.length && Math.max(...fx) - Math.min(...fx) > this.o.moveMax) { ev.push({ type: 'moved', rep: r }); continue; }
       }
-      // stesso movimento visto da entrambi i lati: una ripetizione sola
       const prev = this.reps[this.reps.length - 1];
-      if (prev && !r.partial && prev.from !== r.from && prev.from !== 'C' && Math.abs(prev.tEnd - r.tEnd) < this.o.mergeWin && !this.cfg.side) {
-        if ((this.sideSeen[r.from] || 0) > (this.sideSeen[prev.from] || 0) + 0.15) this._replace(prev, r);
-        continue;
-      }
       if (prev && !r.partial && this.cfg.side && prev.from !== r.from && Math.abs(prev.tEnd - r.tEnd) < this.o.mergeWin) {
         // a un lato: tiene il lato che si è mosso di più
         if (r.amp / Math.max(1e-6, this.fam.minAmp) > prev.amp / Math.max(1e-6, this.fam.minAmp) * 1.15) this._replace(prev, r);
@@ -493,25 +700,35 @@ export class SetTracker {
     const aux = {}; let peak = {}, start = {};
     if (r.samples.length) {
       let iMax = 0; r.samples.forEach((o, i) => { if (o.p > r.samples[iMax].p) iMax = i; });
-      peak = r.samples[iMax].aux || {}; start = r.samples[0].aux || {};
-      for (const o of r.samples) for (const [k, v] of Object.entries(o.aux || {})) { if (!Number.isFinite(v)) continue; const a = aux[k] || (aux[k] = { min: v, max: v }); if (v < a.min) a.min = v; if (v > a.max) a.max = v; }
+      peak = Object.assign({}, r.samples[iMax].aux || {}); start = r.samples[0].aux || {};
+      const vals = {};
+      for (const o of r.samples) for (const [k, v] of Object.entries(o.aux || {})) { if (Number.isFinite(v)) (vals[k] || (vals[k] = [])).push(v); }
+      for (const [k, a] of Object.entries(vals)) { a.sort((x, y) => x - y); const q = f => a[Math.min(a.length - 1, Math.max(0, Math.round(f * (a.length - 1))))]; aux[k] = { min: q(0.05), max: q(0.95) }; }
+      // gamba libera dello stacco a una gamba: quella che non lavora
+      if (cfg.legSide && (side === 'L' || side === 'R') && r.from !== side) peak.hipAngO = peak.hipAng;
     }
     const ecc = fam.awayIsEcc ? r.away : r.back, conc = fam.awayIsEcc ? r.back : r.away;
     const pauseAt = cfg.pauseAt || (fam.awayIsEcc ? 'far' : 'start');
     const pause = pauseAt === 'far' ? r.farPause : r.restPause;
-    const ctx = { s: r.s, f: r.f, aux, peak, start };
+    const ctx = { s: r.s, f: r.f, aux, peak, start, side, t3d: this.view === 'front' || this.mode === '3d' };
     const faults = [];
-    for (const k of cfg.checks || []) { const x = CHECKS[k] && CHECKS[k](ctx); if (x) faults.push(x); }
-    if (tempo && !cfg.expl && !tempo.expl && Number.isFinite(tempo.ecc) && tempo.ecc >= 2 && ecc != null && ecc < tempo.ecc * 0.55)
-      faults.push(F('ecc', ecc < tempo.ecc * 0.35 ? 'err' : 'warn', 'Più lento in discesa', 'Discesa in ' + ecc.toFixed(1) + '", obiettivo ' + tempo.ecc + '"'));
+    for (const k of cfg.checks || []) { const c = CHECKS[k]; if (!c || (c.rom && !this.romOk)) continue; const x = c.fn(ctx); if (x) faults.push(x); }
+    // discesa troppo veloce: sotto il 45% del tempo prescritto (la misura sbaglia fino al 25-30%, verificato con l'atleta virtuale)
+    if (tempo && !cfg.expl && !tempo.expl && Number.isFinite(tempo.ecc) && tempo.ecc >= 2 && ecc != null && ecc < tempo.ecc * 0.45)
+      faults.push(F('ecc', ecc < tempo.ecc * 0.3 ? 'err' : 'warn', 'Più lento in discesa', 'Discesa in ' + ecc.toFixed(1) + '", obiettivo ' + tempo.ecc + '"'));
     if (tempo && Number.isFinite(tempo.pause) && tempo.pause >= 1 && pause != null && pause < tempo.pause * 0.5)
       faults.push(F('pause', 'warn', 'Tieni la pausa di ' + tempo.pause + (tempo.pause === 1 ? ' secondo' : ' secondi'), 'Pausa di ' + pause.toFixed(1) + '", obiettivo ' + tempo.pause + '"'));
     const score = Math.max(40, 100 - faults.reduce((a, x) => a + (x.sev === 'err' ? 15 : 6), 0));
     const concVel = conc > 0.05 ? r.amp / conc : null;
-    return { tStart: r.tStart, tEnd: r.tEnd, ecc: round1(ecc), conc: round1(conc), pause: pause == null ? null : round1(pause), s: round1(r.s), f: round1(r.f), amp: r.amp, concVel, side, from: r.from, faults, score };
+    const out = { tStart: r.tStart, tEnd: r.tEnd, ecc: round1(ecc), conc: round1(conc), pause: pause == null ? null : round1(pause), s: round1(r.s), f: round1(r.f), amp: r.amp, concVel, side, from: r.from, faults, score };
+    if (this.debug) out.dbg = { peak, start, aux };
+    return out;
   }
   _cue(rep) {
-    const f = rep.faults.slice().sort((a, b) => (a.sev === 'err' ? 0 : 1) - (b.sev === 'err' ? 0 : 1))[0];
+    // il ritmo si corregge a voce solo se è troppo veloce in due ripetizioni di fila (una misura sola può sbagliare)
+    const prev = this.reps[this.reps.length - 2];
+    const cand = rep.faults.filter(f => f.k !== 'ecc' || (prev && prev.faults.some(x => x.k === 'ecc')));
+    const f = cand.sort((a, b) => (a.sev === 'err' ? 0 : 1) - (b.sev === 'err' ? 0 : 1))[0];
     if (!f) return null;
     const c = this.spoken[f.k] || 0; if (c >= 2) return null;
     this.spoken[f.k] = c + 1; return f.cue;
@@ -545,16 +762,16 @@ export class SetTracker {
       exId: this.ex.id, reps: count, partials: this.partials, sides: this.cfg.side ? sides : null,
       tStart: this.started, tEnd: lastT, dur: this.started != null ? round1(lastT - this.started) : null,
       ecc: eccs.length ? round1(avgOf(eccs)) : null, conc: concs.length ? round1(avgOf(concs)) : null,
-      vl: v.vl, rirEst: v.rir, score, faults, why,
+      vl: v.vl, rirEst: v.rir, score, faults, why, view: this.view, romChecked: this.romOk,
       repsDetail: reps.map(r => ({ ecc: r.ecc, conc: r.conc, pause: r.pause, s: r.s, f: r.f, score: r.score, side: r.side, faults: r.faults.map(f => f.k) }))
     };
   }
-  // stato per l’interfaccia: segnale filtrato del lato più visibile, posizione 0..1
+  // stato per l’interfaccia: segnale filtrato del lato seguito, posizione 0..1
   live() {
     const cs = Object.entries(this.counters);
     if (!cs.length) return null;
-    const best = cs.sort((a, b) => (this.sideSeen[b[0]] ?? 1) - (this.sideSeen[a[0]] ?? 1))[0][1];
-    return { value: best.last, p: best.lastP, what: this.fam.what };
+    const pick = this.lead && this.counters[this.lead] ? this.counters[this.lead] : cs.sort((a, b) => (this.sideSeen[b[0]] ?? 1) - (this.sideSeen[a[0]] ?? 1))[0][1];
+    return { value: pick.last, p: pick.lastP, what: this.fam.what, side: this.lead };
   }
 }
 function legSideOf(samples) {
@@ -572,14 +789,18 @@ function legSideOf(samples) {
 const round1 = x => x == null || !Number.isFinite(x) ? null : Math.round(x * 10) / 10;
 const avgOf = a => a.reduce((x, y) => x + y, 0) / a.length;
 
-/* ---------- inquadratura: il corpo è tutto dentro? ---------- */
-export function framing(img) {
+/* ---------- inquadratura: il corpo è tutto dentro? ----------
+   basta che si veda bene un lato (spalla, anca, ginocchio, caviglia): di lato l'altro è nascosto (visibilità 0,1–0,6) */
+export function framing(img, need = LEGS) {
   if (!img) return { ok: false, msg: 'Non ti vedo: mettiti davanti alla fotocamera' };
-  const key = [L.nose, L.lSh, L.rSh, L.lHip, L.rHip, L.lKn, L.rKn, L.lAn, L.rAn];
-  const seen = key.filter(i => (img[i].visibility ?? 1) > 0.5).length;
-  const ys = key.map(i => img[i].y), xs = key.map(i => img[i].x);
-  if (Math.min(...ys) < 0.01 || Math.max(...ys) > 0.99 || Math.min(...xs) < 0.01 || Math.max(...xs) > 0.99) return { ok: false, msg: 'Sei fuori inquadratura: allontanati un po’' };
-  if (seen < 7) return { ok: false, msg: 'Ti vedo solo in parte: inquadra tutto il corpo' };
+  const side = k => need.map(n => SIDE[k][n]);
+  const seenOf = ids => ids.filter(i => (img[i].visibility ?? 1) > 0.5).length;
+  const best = seenOf(side('L')) >= seenOf(side('R')) ? side('L') : side('R');
+  const ids = best;
+  const ys = ids.map(i => img[i].y), xs = ids.map(i => img[i].x);
+  // (un punto sul bordo, per esempio le mani in fondo all'immagine, è ancora dentro)
+  if (Math.min(...ys) < -0.02 || Math.max(...ys) > 1.02 || Math.min(...xs) < -0.02 || Math.max(...xs) > 1.02) return { ok: false, msg: 'Sei fuori inquadratura: allontanati un po’' };
+  if (seenOf(best) < best.length - 1) return { ok: false, msg: need.includes('an') ? 'Ti vedo solo in parte: inquadra tutto il corpo, piedi compresi' : 'Ti vedo solo in parte: inquadra busto e braccia' };
   return { ok: true, msg: '' };
 }
 

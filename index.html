@@ -90,7 +90,7 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 </section>
 
 <style>
-.lastrep{position:fixed;left:calc(var(--sal) + 20px);bottom:calc(var(--sab) + 104px);max-width:min(460px,52vw);pointer-events:none}
+.lastrep{position:fixed;left:calc(var(--sal) + 20px);bottom:calc(var(--barh, 92px) + 10px);max-width:min(460px,52vw);pointer-events:none}
 .lr-row{display:flex;gap:8px;flex-wrap:wrap}
 .lr-k{font:700 20px/1 var(--head);padding:7px 10px;border-radius:6px;background:rgba(28,32,35,.82);white-space:nowrap}
 .lr-k b{font-size:26px}
@@ -135,6 +135,9 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .b.small{min-height:52px;font-size:19px}
 .b[aria-pressed="false"]{opacity:.55}
 .sp{flex:1 1 0;max-width:40px}
+.b.on{background:var(--yellow);color:#1C2023}
+/* iPad in verticale: la barra resta su una riga */
+@media (max-width:900px){.bar{gap:8px;padding-left:calc(var(--sal) + 10px);padding-right:calc(var(--sar) + 10px)}.bar .b{padding:0 12px;font-size:19px;min-width:56px}.bar .sp{display:none}.bar .long{display:none}}
 </style>
 <nav class="bar" id="bar" hidden aria-label="Comandi">
   <button class="b" id="b-prev" aria-label="Esercizio precedente">‹ Esercizio</button>
@@ -145,8 +148,8 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
   <button class="b red" id="b-end">Fine serie</button>
   <button class="b yellow small" id="b-skip" hidden>Salta avvicinamenti</button>
   <span class="sp"></span>
-  <button class="b small" id="b-undo">Annulla ultima</button>
-  <button class="b small" id="b-pause" aria-pressed="false">Pausa</button>
+  <button class="b small" id="b-undo">Annulla<span class="long"> ultima</span></button>
+  <button class="b small" id="b-pause">Pausa</button>
   <button class="b small" id="b-menu">Menu</button>
 </nav>
 
@@ -206,7 +209,7 @@ td.n{font:700 20px var(--head);text-align:right}
 </section>
 
 <!-- recupero -->
-<section class="sheet" id="sh-rest" hidden style="padding-bottom:calc(var(--sab) + 96px)">
+<section class="sheet" id="sh-rest" hidden style="padding-bottom:calc(var(--barh, 92px) + 12px)">
   <div class="card">
     <h2 id="rest-title">Recupero</h2>
     <div class="big-time" id="rest-time">0:00</div>
@@ -243,7 +246,7 @@ td.n{font:700 20px var(--head);text-align:right}
 </section>
 
 <!-- menu -->
-<section class="sheet" id="sh-menu" hidden>
+<section class="sheet" id="sh-menu" hidden style="padding-bottom:calc(var(--barh, 92px) + 12px)">
   <div class="card">
     <h2>Menu</h2>
     <div class="row"><button class="b" id="m-resume">Riprendi</button><button class="b" id="m-plan">Ricarica il piano dal Quaderno</button><button class="b red" id="m-finish">Finisci l’allenamento</button></div>
