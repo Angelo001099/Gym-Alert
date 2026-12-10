@@ -1,4 +1,4 @@
-// Gym Alert: motore di analisi. Nessuna dipendenza dal browser: si prova anche in Node.
+// KENSEI: motore di analisi. Nessuna dipendenza dal browser: si prova anche in Node.
 // Riceve i 33 punti di MediaPipe Pose (world = metri, image = 0..1) e produce
 // ripetizioni, serie, recuperi, tempi di discesa e salita, errori di esecuzione.
 

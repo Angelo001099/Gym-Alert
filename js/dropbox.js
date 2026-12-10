@@ -76,7 +76,7 @@ export const dbx = {
   // prepara la cartella dell'app: piani dal quaderno, sedute dal trainer, un file che il quaderno usa per trovarla
   async setup() {
     await this.ensureFolder('/piani'); await this.ensureFolder('/live');
-    await this.upload('/gym-alert.txt', 'Cartella di Gym Alert. piani: allenamenti mandati dal Quaderno. live: serie registrate dal Trainer.\n');
+    await this.upload('/gym-alert.txt', 'Cartella di KENSEI. piani: allenamenti mandati dal Quaderno. live: serie registrate dal Trainer.\n');
   },
   // l'ultimo piano mandato dal quaderno (i file si chiamano con data e ora, il più recente è l'ultimo in ordine alfabetico)
   async latestPlan() {

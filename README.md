@@ -1,4 +1,4 @@
-# Gym Alert
+# KENSEI
 
 Allenatore in tempo reale per iPad: segue il corpo con la fotocamera, conta da solo ripetizioni e serie, misura discesa, salita e recupero, ti corregge a voce e manda ogni serie al **Quaderno di allenamento**.
 
@@ -13,7 +13,7 @@ Pagina: https://angelo001099.github.io/Gym-Alert/
 
 ## Collegare Dropbox (una volta)
 
-1. https://www.dropbox.com/developers/apps/create → **Scoped access**, **App folder**, nome `Gym Alert Angelo`.
+1. https://www.dropbox.com/developers/apps/create → **Scoped access**, **App folder**, nome `KENSEI Angelo`.
 2. **Permissions**: `files.metadata.read`, `files.content.write`, `files.content.read` → Submit.
 3. **Settings → Redirect URIs**: `https://angelo001099.github.io/Gym-Alert/`
 4. Copia la **App key** nel Trainer (Impostazioni) e tocca **Collega Dropbox**.
