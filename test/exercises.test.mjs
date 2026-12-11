@@ -17,6 +17,21 @@ const FEET = { anchor: ['Ltoe', 'Rtoe'], at: at(0.12, 0.02, 0) };
 const HIPS = h => ({ anchor: ['Lhip', 'Rhip'], at: at(0, h, 0) });
 const HANDS = (x, y) => ({ anchor: ['Lwr', 'Rwr'], at: at(x, y, 0) });
 
+// PANCA (piana, inclinata, manubri) e JM PRESS: vista di lato e dai piedi della panca, con le gambe coperte o fuori inquadratura
+// in basso i gomiti vanno fuori (60°) e sotto il livello del busto, l'avambraccio resta verticale
+const BENCH = { views: ['front', 'left', 'right'], occludeFront: ['hip', 'kn', 'an', 'heel', 'toe'], cam: { target: at(0.2, 0.75, 0), height: 1.1, dist: 2.6 } };
+const benchPose = pitch => (u, F) => {
+  // mezza ripetizione: lo stesso percorso fermato a metà; senza blocco: in alto resti col gomito piegato
+  const k = F.shallow ? u * 0.5 : F.noLock ? 0.3 + 0.7 * u : u;
+  // l'avambraccio resta verticale; il gomito scende di lato, nel piano che si vede dai piedi della panca.
+  // Direzione del braccio interpolata in modo sferico tra "verso l'alto" e "in fuori, poco verso i piedi e appena sotto il busto"
+  // (coordinate del busto: testa, davanti, fuori)
+  const r = -pitch * Math.PI / 180, top = [Math.cos(r), Math.sin(r), 0];
+  const bot = [-0.446, -0.145, 0.883], c = Math.acos(top[0] * bot[0] + top[1] * bot[1] + top[2] * bot[2]);
+  const w0 = Math.sin((1 - k) * c) / Math.sin(c), w1 = Math.sin(k * c) / Math.sin(c), d = top.map((x, i) => w0 * x + w1 * bot[i]);
+  const shAbd = Math.asin(Math.max(-1, Math.min(1, d[2]))) * 180 / Math.PI, sh = Math.atan2(d[1], -d[0]) * 180 / Math.PI;
+  return { pose: { pitch, hip: 80 + pitch, knee: 90, sh, shAbd, faDir: top }, ...HIPS(0.5) };
+};
 // tempo di una ripetizione: a = andata, c = ritorno, p = pausa lontano, rest = pausa al riposo
 const P = (a, c, p = 0, rest = 0.8) => ({ a, c, p, rest });
 
@@ -104,7 +119,7 @@ def('alz_lat', { view: 'front', t: '2-0-1', reps: 10, prof: P(1, 2, 0, 0.6), mov
 }, faults: { low: ['rom'] } });
 
 // JM PRESS: supino sulla panca, il bilanciere scende verso il mento
-def('jm_press', { view: 'side', t: '2-0-1', prof: P(2, 1), move: (u, F) => {
+def('jm_press', { views: ['side', 'front'], occludeFront: BENCH.occludeFront, cam: BENCH.cam, view: 'side', t: '2-0-1', prof: P(2, 1), move: (u, F) => {
   const elbow = lerp(F.noLock ? 42 : 5, F.shallow ? 88 : 128, u), sh = lerp(90, 62, u);
   return { pose: { pitch: -90, hip: -20, knee: 90, sh, elbow }, ...HIPS(0.5) };
 }, faults: { shallow: ['rom'], noLock: ['lockout'] } });
@@ -120,13 +135,12 @@ const pressIncl = (u, F) => {
   const pitch = -60, e = lerp(F.noLock ? 38 : 6, F.shallow ? 48 : 98, u), armA = 180 - e;
   return { pose: { pitch, hip: 80 + pitch, knee: 90, sh: armA + pitch, shAbd: lerp(10, 45, u), elbow: e }, ...HIPS(0.5) };
 };
-// panca piana: supino, piedi a terra
-def('panca_bil', { view: 'side', t: '2-1-X', prof: P(2, 1, 1), move: (u, F) => {
-  const pitch = -90, e = lerp(F.noLock ? 38 : 6, F.shallow ? 48 : 98, u), armA = 180 - e;
-  return { pose: { pitch, hip: 80 + pitch, knee: 90, sh: armA + pitch, shAbd: lerp(10, 50, u), elbow: e }, ...HIPS(0.5) };
-}, faults: { shallow: ['rom'], noLock: ['lockout'] } });
-def('incl_bench', { view: 'side', t: '2-0-1', prof: P(2, 1, 0.3), move: pressIncl, faults: { shallow: ['rom'], noLock: ['lockout'] } });
-def('incl_db_press', { view: 'side', t: '2-0-1', prof: P(2, 1, 0.3), move: pressIncl, faults: { shallow: ['rom'], noLock: ['lockout'] } });
+def('panca_bil', { ...BENCH, t: '2-1-X', prof: P(2, 1, 1), move: benchPose(-90), faults: { shallow: ['rom|partial'], noLock: ['lockout'] } });
+def('incl_bench', { view: 'side', t: '2-0-1', prof: P(2, 1, 0.3), move: pressIncl, faults: { shallow: ['rom|partial'], noLock: ['lockout'] } });
+def('incl_db_press', { view: 'side', t: '2-0-1', prof: P(2, 1, 0.3), move: pressIncl, faults: { shallow: ['rom|partial'], noLock: ['lockout'] } });
+// le stesse viste dai piedi della panca, gambe coperte
+EX.push(Object.assign({}, EX.find(e => e.id === 'incl_bench'), { views: ['front'], occludeFront: BENCH.occludeFront, cam: BENCH.cam, label: 'incl_bench (dai piedi)', move: benchPose(-60) }));
+EX.push(Object.assign({}, EX.find(e => e.id === 'incl_db_press'), { views: ['front'], occludeFront: BENCH.occludeFront, cam: BENCH.cam, label: 'incl_db_press (dai piedi)', move: benchPose(-60) }));
 
 // PIEGAMENTI (diamante, con battito di mani): mani a terra, avambracci verticali, corpo in linea
 const pushPose = (u, F, x, prof, clap) => {
@@ -190,7 +204,7 @@ def('upright', { view: 'front', t: '2-0-1', prof: P(1, 2), move: (u, F) => {
   return { pose: { pitch: 0, sh: lerp(10, 15, u), shAbd: abd, elbow: lerp(10, 105, u), elbowDir: -70 }, ...FEET };
 }, faults: { low: ['partial'], high: ['high'] } });
 // CROCI SU PANCA A 30°: gomiti leggermente piegati, apertura fino al petto
-def('incl_fly', { view: 'front', t: '2-0-1', prof: P(2, 1.2), move: (u, F) => {
+def('incl_fly', { view: 'front', occludeFront: BENCH.occludeFront, cam: BENCH.cam, t: '2-0-1', prof: P(2, 1.2), move: (u, F) => {
   const abd = lerp(2, F.shallow ? 30 : 82, u), elbow = F.locked ? 1 : F.press ? lerp(18, 72, u) : 18;
   return { pose: { pitch: -60, hip: 80 - 60, knee: 90, sh: 120, shAbd: abd, elbow, elbowDir: -90 }, ...HIPS(0.5) };
 }, faults: { shallow: ['partial'], locked: ['elbow'], press: ['elbow'] } });
@@ -229,19 +243,20 @@ def('dip_zav', { view: 'side', t: '2-0-X', prof: P(2, 1), move: (u, F) => {
 }, faults: { shallow: ['rom'], deep: ['deep'], lean: ['torso'], noLock: ['lockout'] } });
 
 /* ---------- esecuzione ---------- */
-const views = v => v === 'side' ? ['left', 'right'] : [v];
+const views = (v, ex) => ex && ex.views ? ex.views.flatMap(x => x === 'side' ? ['left', 'right'] : [x]) : v === 'side' ? ['left', 'right'] : [v];
 function run(ex, F, view, fps, seed) {
   const prof = ex.prof;
   const frames = film({ move: (u, t, rep) => {
     const x = (t - 2.5) % (prof.rest + prof.a + prof.p + prof.c);
     return ex.move(u, F, x < 0 ? 0 : x, prof, rep);
-  }, reps: ex.reps, prof, view, fps, seed, camOpts: ex.cam || {} });
+  }, reps: ex.reps, prof, view, fps, seed, camOpts: view === 'front' || view === 'back' ? ex.cam || {} : {}, occlude: view === 'front' ? ex.occludeFront : null });
   const tr = new SetTracker({ id: ex.id, n: ex.id, t: ex.t });
   let set = null, armed = null, reps = 0, partials = 0, moved = 0;
   const trace = ARGS.includes('--trace');
   for (const f of frames) {
     if (ARGS.includes('--sig') && tr.armed && Math.round(f.t * 30) % 5 === 0) { const c = tr.counters[tr.lead] || tr.counters.C; console.log('      sig', f.t.toFixed(2), c && c.last != null ? (+c.last).toFixed(1) : '-', 'a0', c && (+c.a0).toFixed(1), c && c.state); }
     for (const e of tr.frame(f.w, f.img, f.t)) {
+      if (trace && e.type === 'moved') { const fx = e.rep.samples.map(o => o.aux && o.aux.footX); console.log('      footX', Math.min(...fx).toFixed(3), Math.max(...fx).toFixed(3), 'n', fx.length, 'mi', tr.mi0 && tr.mi0.toFixed(2)); }
       if (trace) console.log('   ', f.t.toFixed(2), 'a0', Object.values(tr.counters).map(c => (+c.a0).toFixed(1) + '/' + (+c.a1).toFixed(1)).join(' '), e.type, e.rep ? (e.rep.from || '') + ' s ' + e.rep.s + ' f ' + e.rep.f + ' amp ' + (+e.rep.amp).toFixed(2) + ' maxP ' + (e.rep.maxP != null ? e.rep.maxP.toFixed(2) : '') + ' dur ' + (e.rep.tEnd - e.rep.tStart).toFixed(2) + ' ' + (e.rep.faults ? e.rep.faults.map(x => x.k).join(',') : '') : '', e.type === 'armed' ? e.view + ' ' + e.mode + ' ' + tr.lead : '');
       if (e.type === 'armed') armed = e;
       if (e.type === 'rep') reps++;
@@ -257,7 +272,7 @@ const only = ARGS[0];
 // diagnosi dell'attesa iniziale: node test/exercises.test.mjs <id> --why [vista]
 if (ARGS.includes('--why')) {
   const { framing, viewOf } = await import('../js/engine.js');
-  const ex = EX.find(e => e.id === only), view = ARGS[2] && ARGS[2] !== '--why' ? ARGS[2] : views(ex.view)[0];
+  const ex = EX.find(e => e.id === only), view = ARGS[2] && ARGS[2] !== '--why' ? ARGS[2] : views(ex.view, ex)[0];
   const prof = ex.prof;
   const frames = film({ move: (u, t) => ex.move(u, {}, Math.max(0, (t - 2.5) % (prof.rest + prof.a + prof.p + prof.c)), prof), reps: 1, prof, view, fps: 30, seed: 1, camOpts: ex.cam || {} });
   const tr = new SetTracker({ id: ex.id, n: ex.id, t: ex.t });
@@ -274,9 +289,9 @@ const tempoKeys = new Set(['ecc', 'pause']);
 const onlyFault = ARGS.find(a => a.startsWith('--fault='));
 for (const ex of EX) {
   if (only && ex.id !== only) continue;
-  if (onlyFault) { const F = onlyFault.slice(8); const r = run(ex, F ? { [F]: true } : {}, views(ex.view)[0], 30, F ? 2 : 1); console.log(ex.id, F, r.set && r.set.reps, r.set && r.set.faults.map(f => f.k)); continue; }
+  if (onlyFault) { const F = onlyFault.slice(8); const r = run(ex, F ? { [F]: true } : {}, views(ex.view, ex)[0], 30, F ? 2 : 1); console.log(ex.id, F, r.set && r.set.reps, r.set && r.set.faults.map(f => f.k)); continue; }
   const rows = [];
-  for (const view of views(ex.view)) for (const fps of [30, 15]) {
+  for (const view of views(ex.view, ex)) for (const fps of [30, 15]) {
     const r = run(ex, {}, view, fps, 1);
     const n = r.set ? r.set.reps : 0;
     const extra = r.set ? r.set.faults.filter(f => !tempoKeys.has(f.k)).map(f => f.k + '×' + f.n) : [];
@@ -287,15 +302,15 @@ for (const ex of EX) {
     rows.push((ok ? '  ok   ' : '  FAIL ') + view + ' ' + fps + 'fps: ' + n + '/' + ex.reps + ' rip' + (extra.length ? ', errori non attesi: ' + extra.join(' ') : '') + (r.armed ? ' (vista ' + r.armed.view + ', ' + r.armed.mode + ')' : ' (mai pronto)') + (r.partials ? ', parziali ' + r.partials : '') + (r.moved ? ', spostato ' + r.moved : ''));
   }
   for (const [name, expect] of Object.entries(ex.faults || {})) {
-    const view = views(ex.view)[0];
+    const view = views(ex.view, ex)[0];
     const r = run(ex, { [name]: true }, view, 30, 2);
     const got = r.set ? r.set.faults.map(f => f.k) : [];
     if (r.partials >= ex.reps - 1) got.push('partial');
-    const ok = expect.every(k => got.includes(k));
+    const ok = expect.every(k => k.split('|').some(x => got.includes(x)));
     ok ? pass++ : fail++;
     rows.push((ok ? '  ok   ' : '  FAIL ') + 'errore "' + name + '": atteso ' + expect.join(',') + ', trovato ' + (got.join(',') || 'niente') + ' (' + (r.set ? r.set.reps : 0) + ' rip)');
   }
-  console.log(ex.id); for (const r of rows) console.log(r);
+  console.log(ex.label || ex.id); for (const r of rows) console.log(r);
 }
 console.log('\n' + pass + ' prove superate, ' + fail + ' fallite');
 process.exitCode = fail ? 1 : 0;

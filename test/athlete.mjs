@@ -56,7 +56,8 @@ export function skeleton(pose) {
     const ed = deg(S.elbowDir); fA = lin(fA, Math.cos(ed), l, sg * Math.sin(ed));
     fA = nrm(lin(fA, 1, dU, -dot(fA, dU)));
     const el = lin(sh, 1, dU, LEN.ua);
-    const e = deg(S.elbow), dF = nrm(lin(dU, Math.cos(e), fA, Math.sin(e)));
+    // faDir: direzione fissa dell'avambraccio nelle coordinate del busto [testa, davanti, fuori] (panca: resta verticale)
+    const e = deg(S.elbow), dF = S.faDir ? nrm(lin(u, S.faDir[0], f, S.faDir[1], l, sg * S.faDir[2])) : nrm(lin(dU, Math.cos(e), fA, Math.sin(e)));
     const wr = lin(el, 1, dF, LEN.fa), idx = lin(wr, 1, dF, LEN.hand);
     Object.assign(J, { [k + 'hip']: hip, [k + 'kn']: kn, [k + 'an']: an, [k + 'heel']: heel, [k + 'toe']: toe, [k + 'sh']: sh, [k + 'el']: el, [k + 'wr']: wr, [k + 'idx']: idx });
   }
@@ -105,6 +106,8 @@ export function observe(J, cam, nf, o = {}) {
     const name = Object.keys(IDX).find(k => IDX[k] === i) || FILL[i] || 'nose';
     const p = J[name], c = toCam(p);
     const hidden = hideFar && far && name.startsWith(far);
+    // gambe coperte o fuori inquadratura (iPad ai piedi della panca): punti spinti fuori dal fotogramma, visibilità bassa
+    const occl = o.occlude && o.occlude.some(k => name.slice(1) === k);
     const distal = /wr|idx|an|heel|toe/.test(name);
     // rumore misurato sui video reali: 0,1–0,5% dell'altezza del corpo per i punti visibili, fino a 1,5% per quelli nascosti
     const sig = (hidden ? 0.004 : distal ? 0.0025 : 0.002) * jit;
@@ -114,7 +117,8 @@ export function observe(J, cam, nf, o = {}) {
     if (hidden) { x += nf.ar(i + 'dx', 0.008 * jit, 0.98); y += nf.ar(i + 'dy', 0.008 * jit, 0.98); }
     // salto sporadico di un punto (errore tipico di MediaPipe)
     if (nf.rnd() < 0.003 * jit) { x += (nf.rnd() - 0.5) * 0.15; y += (nf.rnd() - 0.5) * 0.15; }
-    const visib = hidden ? 0.2 + 0.4 * nf.rnd() : 0.88 + 0.11 * nf.rnd();
+    if (occl) { y += 0.35 + nf.ar(i + 'oy', 0.05, 0.9); x += nf.ar(i + 'ox', 0.05, 0.9); }
+    const visib = occl ? 0.05 + 0.2 * nf.rnd() : hidden ? 0.2 + 0.4 * nf.rnd() : 0.88 + 0.11 * nf.rnd();
     img.push({ x, y, z: 0, visibility: visib });
     // 3D: errori molto più grandi, soprattutto in profondità (sui video reali il 3D comprime gli angoli del gomito di ~40°)
     const wc = v3(c.x - hipC.x, c.y - hipC.y, c.z - hipC.z);
@@ -136,7 +140,7 @@ export function phase(t, { a, p = 0, c, rest = 1 }) {
 
 // una serie completa: si entra in scena camminando (opzionale), si sta fermi, si fanno le ripetizioni, si resta fermi
 // move(u, t, rep) → { pose, anchor, at }
-export function film({ move, reps, prof, view, fps = 30, seed = 1, walkIn = 0, stillBefore = 2.5, after = 9, jitter = 1, camOpts = {} }) {
+export function film({ move, reps, prof, view, fps = 30, seed = 1, walkIn = 0, stillBefore = 2.5, after = 9, jitter = 1, camOpts = {}, occlude = null }) {
   const cam = camera(view, camOpts), nf = noiseField(seed * 7919 + reps), out = [];
   const T = (prof.rest ?? 1) + prof.a + (prof.p || 0) + prof.c;
   const t0 = walkIn + stillBefore, total = t0 + reps * T + after;
@@ -148,7 +152,7 @@ export function film({ move, reps, prof, view, fps = 30, seed = 1, walkIn = 0, s
     let J = skeleton(m.pose);
     J = place(J, m.anchor, m.at);
     if (t < walkIn) { const k = 1 - t / walkIn; for (const p of Object.values(J)) p.x += k * 1.6; }
-    out.push({ t, ...observe(J, cam, nf, { jitter }) });
+    out.push({ t, ...observe(J, cam, nf, { jitter, occlude }) });
   }
   return out;
 }

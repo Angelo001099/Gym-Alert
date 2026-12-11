@@ -1,5 +1,6 @@
 import { SetTracker, buildQueue, catalogFor, framing, FAMILIES, L } from './engine.js';
 import { dbx } from './dropbox.js';
+import { createListener, supported as voiceSupported, homeScreenApp } from './voice.js';
 
 /* ---------- utilità ---------- */
 const $ = s => document.querySelector(s);
@@ -22,7 +23,7 @@ const FREE = [['squat_bil', 'Squat con bilanciere'], ['rdl_bil', 'Stacco rumeno 
 
 /* ---------- stato ---------- */
 const S = {
-  settings: Object.assign({ voice: true, count: true, cam: 'user', model: 'full', idle: 7, kgMode: 'ask', wuMode: 'guide' }, store.get('settings', {})),
+  settings: Object.assign({ voice: true, count: true, cam: 'user', model: 'full', idle: 7, kgMode: 'ask', wuMode: 'guide', vcmd: 'off' }, store.get('settings', {})),
   plan: null, queue: [], qi: 0, exIndex: [],
   session: null, tracker: null, phase: 'setup', adj: 0,
   rest: null, lastSet: null, kgSel: null, mini: null, lastWarm: null, paused: false, gateOpen: false, landmarker: null, video: null, demo: null,
@@ -38,8 +39,61 @@ function speak(text, interrupt = false) {
   if (!S.settings.voice || !('speechSynthesis' in window) || !text) return;
   if (interrupt) speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text); u.lang = 'it-IT'; u.rate = 1.08; if (VOICE) u.voice = VOICE;
+  // il microfono sente anche KENSEI: i comandi dentro questa frase non valgono finché la dice (stima, poi la fine vera)
+  if (LISTEN) { const h = LISTEN.echo(text, 1500 + text.length * 90); u.onend = u.onerror = () => h.done(); }
   speechSynthesis.speak(u);
 }
+
+/* ---------- comandi a voce ----------
+   'cmd': comandi sempre attivi, la serie parte anche da sola quando resti fermo; 'go': la serie parte solo con «via» (o il bottone Via) */
+let LISTEN = null;
+const goMode = () => S.settings.vcmd === 'go';
+const MIC_TXT = { ascolto: 'Microfono: ti ascolto', rete: 'Microfono: senza rete', negato: 'Microfono: permesso negato', nomic: 'Microfono: non trovato', assente: 'Comandi a voce: non disponibili qui', spento: '' };
+let MIC_LAST = null;
+function micState(st) {
+  const c = $('#mic-chip'), was = MIC_LAST; MIC_LAST = st; if (!c) return;
+  c.textContent = MIC_TXT[st] || ''; c.hidden = !c.textContent; c.classList.toggle('ok', st === 'ascolto');
+  if (st === 'negato' && was !== 'negato') toast('Microfono negato: consenti il microfono a Safari per questo sito (Impostazioni › Safari), oppure usa i bottoni');
+  if (st === 'assente' || st === 'nomic') renderReadyText();
+}
+function voiceAvailable() { return voiceSupported() && !homeScreenApp(); }
+function startVoice() {
+  if (S.settings.vcmd === 'off') { stopVoice(); return; }
+  if (!voiceAvailable()) { micState('assente'); if (homeScreenApp()) toast('I comandi a voce funzionano aprendo KENSEI in Safari, non dalla schermata Home'); return; }
+  if (!LISTEN) LISTEN = createListener({ onCommand: voiceCommand, onState: micState });
+  LISTEN.start();
+}
+function stopVoice() { if (LISTEN) LISTEN.stop(); LISTEN = null; micState('spento'); }
+function voiceCommand(cmd, heard) {
+  if (!S.session || S.phase === 'done' || S.phase === 'setup') return;
+  const click = id => { const b = $('#' + id); if (b && !b.hidden) b.click(); };
+  if (cmd === 'go') { goNow(); return; }
+  if (cmd === 'pause') { if (!S.paused) click('b-pause'); return; }
+  // «riprendi» quando la serie parte solo a voce vale anche come «via»
+  if (cmd === 'resume') { if (S.paused) { if (goMode()) goNow(); else click('b-pause'); } return; }
+  if (cmd === 'undo') { click('b-undo'); return; }
+  if (cmd === 'plus') { click('b-plus'); return; }
+  if (cmd === 'minus') { click('b-minus'); return; }
+  // «fine» chiude la serie in corso, il riscaldamento o la prova a tempo; da fermo non fa niente
+  if (cmd === 'end' && (isGen() || (S.tracker && (S.tracker.reps.length || (S.tracker.timeOnly && S.phase === 'set'))))) { click('b-end'); }
+}
+// parti adesso: chiude recupero o pausa breve e conta da subito
+function goNow() {
+  if (S.paused) $('#b-pause').click();
+  if (isGen()) { $('#b-skip').click(); }
+  if (S.rest) { S.gateOpen = true; closeRest(); }
+  if (S.mini) { S.mini = null; renderBar(); }
+  S.gateOpen = true;
+  if (S.tracker && S.tracker.timeOnly) { if (S.phase !== 'set') $('#b-end').click(); return; }
+  if (!S.tracker || S.tracker.armed) return;
+  S.goReq = now(); setState('Ti guardo…', 'go');
+}
+// testo di attesa: dipende da come parte la serie
+function readyText() {
+  if (goMode()) return voiceAvailable() && LISTEN ? 'In posizione: di’ «via» o tocca Via' : 'In posizione: tocca Via';
+  return 'Mettiti in posizione e resta fermo un attimo';
+}
+function renderReadyText() { if (S.phase === 'ready' && S.tracker && !S.tracker.armed && !isGen() && !S.mini && !S.rest && !S.paused) setState(readyText()); renderBar(); }
 function unlockAudio() {
   try { if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); } catch (e) {}
   if ('speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }
@@ -64,7 +118,7 @@ function renderPlanBox(msg) {
   const p = S.plan, old = p.key && p.key.date && p.key.date !== today();
   box.innerHTML = '<p><b style="font:800 26px var(--head)">' + esc(p.name) + '</b>' + (p.key && p.key.date ? ' <span class="muted">· ' + esc(new Date(p.key.date + 'T12:00').toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })) + '</span>' : '') + '</p>'
     + (old ? '<p class="err">È il piano di un altro giorno: aprendo il Quaderno su oggi arriva quello giusto.</p>' : '')
-    + '<ol>' + p.ex.map(e => '<li>' + esc(e.n) + ' <span class="muted">· ' + (e.topReps ? 'top set × ' + e.topReps + ', poi ' + (e.s - 1) + ' × ' + esc(rangeStr(e.r)) : e.s + ' × ' + esc(rangeStr(e.r))) + (e.kg && e.kg[0] != null ? ' · ' + fmt(e.kg[0]) + ' kg' : '') + ' · ' + esc(catalogFor(e.id, e.n).view || '') + ((e.wu || []).length ? ' · ' + e.wu.length + (e.wu.length === 1 ? ' avvicinamento' : ' avvicinamenti') : '') + '</span></li>').join('') + '</ol>' + (p.gen ? '<p class="muted">Prima di tutto: riscaldamento generale di ' + (p.genMin || 5) + ' minuti.</p>' : '');
+    + '<ol>' + p.ex.map(e => '<li>' + esc(e.n) + ' <span class="muted">· ' + (e.topReps ? 'top set × ' + e.topReps + ', poi ' + (e.s - 1) + ' × ' + esc(rangeStr(e.r)) : e.s + ' × ' + esc(rangeStr(e.r))) + (e.kg && e.kg[0] != null ? ' · ' + fmt(e.kg[0]) + ' kg' : '') + ' · ' + esc(placeOf(e)) + ((e.wu || []).length ? ' · ' + e.wu.length + (e.wu.length === 1 ? ' avvicinamento' : ' avvicinamenti') : '') + '</span></li>').join('') + '</ol>' + (p.gen ? '<p class="muted">Prima di tutto: riscaldamento generale di ' + (p.genMin || 5) + ' minuti.</p>' : '');
 }
 async function loadPlan(quiet) {
   let plan = null, msg = '';
@@ -102,6 +156,8 @@ function nextQi(from = 0) {
   return -1;
 }
 const curItem = () => S.queue[S.qi] || null;
+// dove mettersi rispetto all'iPad per un esercizio
+function placeOf(ex) { const c = ex ? catalogFor(ex.id, ex.n) : {}; return c.where || 'mettiti ' + (c.view || 'di lato'); }
 function curEx() { const q = curItem(); return q && !q.gen ? exById(q.exId) : null; }
 const curWu = () => { const q = curItem(), ex = curEx(); return q && q.wu != null && ex && ex.wu ? ex.wu[q.wu] : null; };
 const isGen = () => { const q = curItem(); return !!(q && q.gen); };
@@ -114,7 +170,7 @@ function armTracker() {
   S.tracker = ex ? new SetTracker(ex, { idleEnd: S.settings.idle, aspect }) : null;
   S.gateOpen = false;
   renderHud(); renderKgPanel(true); renderNote(); renderBar();
-  if (S.phase === 'ready' && !isGen() && !S.mini && !S.rest) setState('Mettiti in posizione e resta fermo un attimo');
+  if (S.phase === 'ready' && !isGen() && !S.mini && !S.rest) setState(readyText());
 }
 // testo a sinistra: riscaldamento generale, indicazione libera di avvicinamento
 function renderNote() {
@@ -129,7 +185,9 @@ function renderBar() {
   const q = curItem(), b = $('#b-skip');
   b.hidden = !(q && q.wu != null) && !S.mini;
   b.textContent = S.mini ? 'Era una serie di lavoro' : 'Salta avvicinamenti';
-  $('#b-end').textContent = q && q.gen ? 'Riscaldamento fatto' : 'Fine serie';
+  const go = goMode() && S.tracker && !S.tracker.armed && !S.tracker.timeOnly && !(q && q.gen) && S.phase !== 'rest';
+  $('#b-end').textContent = q && q.gen ? 'Riscaldamento fatto' : go ? 'Via' : 'Fine serie';
+  $('#b-end').classList.toggle('green', !!go); $('#b-end').classList.toggle('red', !go);
 }
 function planKg(ex, n) { const k = ex.kg || []; return k[n] ?? k[k.length - 1] ?? null; }
 const NOKG = new Set(['plyo', 'bw', 'time']);
@@ -216,7 +274,7 @@ function renderHud() {
     const t = ['<span class="tag wu">Avvicinamento ' + (q.wu + 1) + ' di ' + ex.wu.length + '</span>', '<span class="tag">' + w.reps + ' rip</span>'];
     if (w.kg != null) t.push('<span class="tag">' + esc(w.label) + '</span>');
     t.push('<span class="tag">non conta come serie</span>');
-    const cfg = catalogFor(ex.id, ex.n); if (cfg.view) t.push('<span class="tag">mettiti ' + esc(cfg.view) + '</span>');
+    t.push('<span class="tag">' + esc(placeOf(ex)) + '</span>');
     $('#ex-sub').innerHTML = t.join(''); renderCount(); return;
   }
   const n = setsOf(ex.id).length, cfg = catalogFor(ex.id, ex.n), kg = hasKg(ex) ? curKg(ex) : null;
@@ -226,7 +284,7 @@ function renderHud() {
   if (kg != null) tags.push('<span class="tag">' + fmt(kg) + ' kg</span>');
   if (ex.rir) tags.push('<span class="tag">RIR ' + esc(rangeStr(ex.topRir != null && n === 0 ? [ex.topRir, ex.topRir] : ex.rir)) + '</span>');
   if (ex.t) tags.push('<span class="tag">tempo ' + esc(ex.t) + '</span>');
-  if (cfg.view) tags.push('<span class="tag">mettiti ' + esc(cfg.view) + '</span>');
+  tags.push('<span class="tag">' + esc(placeOf(ex)) + '</span>');
   if (cfg.f === 'time') tags.push('<span class="tag">a tempo: usa Fine serie</span>');
   $('#ex-sub').innerHTML = tags.join('');
   renderCount();
@@ -278,9 +336,10 @@ function onEvents(evs, t) {
       beep(990, 0.15);
       if (S.rest) closeRest(true);
       if (S.mini) { S.mini = null; renderBar(); }
-      setState('Pronto: vai', 'go'); speak('Pronto', true);
+      S.goReq = null;
+      setState('Pronto: vai', 'go'); speak(e.byCommand ? 'Vai' : 'Pronto', true); renderBar();
     }
-    if (e.type === 'disarmed') setState('Mettiti in posizione e resta fermo un attimo');
+    if (e.type === 'disarmed') setState(readyText());
     if (e.type === 'moved') { $('#lr-fault').innerHTML = '<span class="fault warn">Ti sei spostato: non contata</span>'; }
     if (e.type === 'partial') { const f = $('#lr-fault'); f.innerHTML = '<span class="fault warn">Ripetizione parziale: non contata, ampiezza troppo corta</span>'; if (!S.spokenOnce.partial) { S.spokenOnce.partial = true; speak('Ripetizione parziale, non contata: fai tutta l’ampiezza'); } }
     if (e.type === 'viewHint') {
@@ -335,7 +394,7 @@ function tickMini() {
   const m = S.mini; if (!m) return;
   const left = m.target - (now() - m.t0);
   setState((left >= 0 ? 'Recupero ' + clock(left) : 'Recupero finito') + ' · poi ' + describe(curItem()), 'rest');
-  if (left <= 0 && !m.done) { m.done = true; beep(880, 0.4); speak('Via: ' + describe(curItem())); }
+  if (left <= 0 && !m.done) { m.done = true; beep(880, 0.4); speak('Tocca a te: ' + describe(curItem())); }
 }
 function tickGen() {
   if (!isGen() || S.genT0 == null) return;
@@ -359,8 +418,8 @@ function openRest(set, sec, t) {
   renderKg(set); renderKgNext();
   const sel = $('#rest-ex'); sel.innerHTML = (S.plan.ex || []).map(e => '<option value="' + esc(e.id) + '"' + (e.id === set.exId ? ' selected' : '') + '>' + esc(e.n) + '</option>').join('');
   const nx = curEx(), nq = curItem();
-  if (nq && nq.wu != null) { $('#next-line').textContent = nx.n + ' · ' + describe(nq) + ' · mettiti ' + (catalogFor(nx.id, nx.n).view || 'di lato'); setState('Recupero', 'rest'); return; }
-  $('#next-line').textContent = nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) + ' di ' + nx.s + ' · ' + (nx.topReps && !setsOf(nx.id).length ? nx.topReps : rangeStr(nx.r)) + ' rip' + (hasKg(nx) && curKg(nx) != null ? ' · ' + fmt(curKg(nx)) + ' kg' : '') + ' · mettiti ' + (catalogFor(nx.id, nx.n).view || 'di lato') : '';
+  if (nq && nq.wu != null) { $('#next-line').textContent = nx.n + ' · ' + describe(nq) + ' · ' + placeOf(nx); setState('Recupero', 'rest'); return; }
+  $('#next-line').textContent = nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) + ' di ' + nx.s + ' · ' + (nx.topReps && !setsOf(nx.id).length ? nx.topReps : rangeStr(nx.r)) + ' rip' + (hasKg(nx) && curKg(nx) != null ? ' · ' + fmt(curKg(nx)) + ' kg' : '') + ' · ' + placeOf(nx) : '';
   setState('Recupero', 'rest');
 }
 function renderRir(set) {
@@ -380,7 +439,7 @@ function tickRest() {
   $('#rest-time').textContent = left >= 0 ? clock(left) : '+' + clock(-left);
   $('#rest-time').style.color = left < 0 ? 'var(--yellow)' : '';
   if (left <= 10 && !r.warned && r.target > 20) { r.warned = true; speak('Dieci secondi'); beep(660); }
-  if (left <= 0 && !r.done) { r.done = true; const nx = curEx(), nq = curItem(); beep(880, 0.4); speak('Via: ' + (nq && nq.wu != null ? nx.n + ', ' + describe(nq) : nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) : 'prossima serie')); }
+  if (left <= 0 && !r.done) { r.done = true; const nx = curEx(), nq = curItem(); beep(880, 0.4); speak('Tocca a te: ' + (nq && nq.wu != null ? nx.n + ', ' + describe(nq) : nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) : 'prossima serie')); }
 }
 
 /* ---------- fotocamera e MediaPipe ---------- */
@@ -419,7 +478,8 @@ async function startCamera() {
 }
 let wakeLock = null;
 async function keepAwake() { try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {} }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.phase !== 'setup') keepAwake(); });
+// tornando sulla pagina il riconoscimento vocale va fatto ripartire (Safari lo ferma quando la pagina è nascosta)
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.phase !== 'setup') { keepAwake(); if (S.session && S.phase !== 'done' && S.settings.vcmd !== 'off') startVoice(); } });
 
 /* ---------- disegno dello scheletro ---------- */
 const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [29, 31], [27, 31], [28, 30], [30, 32], [28, 32], [15, 19], [16, 20]];
@@ -476,13 +536,21 @@ function loop() {
     try { const r = S.landmarker.detectForVideo(S.video, performance.now()); w = r.worldLandmarks && r.worldLandmarks[0] || null; img = r.landmarks && r.landmarks[0] || null; } catch (e) { return; }
   } else return;
   draw(img);
-  if (S.tracker && S.phase !== 'done' && !S.paused) { S.tracker.canArm = restGate(); onEvents(S.tracker.frame(w, img, t), t); }
+  if (S.tracker && S.phase !== 'done' && !S.paused) {
+    S.tracker.canArm = goMode() ? false : restGate();
+    if (S.goReq != null && !S.tracker.armed) {
+      const ev = S.tracker.armByCommand(w, img, t);
+      if (ev.length && ev[0].type === 'notReady') { if (t - S.goReq > 6) { S.goReq = null; setState(ev[0].msg + ': poi ridillo'); speak(ev[0].msg); } }
+      else onEvents(ev, t);
+    }
+    onEvents(S.tracker.frame(w, img, t), t);
+  }
   renderRing();
   // inquadratura: avvisa quando non sei in serie
   if (t - S.framingT > 0.6 && S.phase !== 'set') {
-    S.framingT = t; const fr = framing(img, S.tracker && S.tracker.fam && S.tracker.fam.need), m = $('#frame-msg');
+    S.framingT = t; const fr = framing(img, S.tracker && S.tracker.need), m = $('#frame-msg');
     if (!fr.ok && !S.rest) { m.textContent = fr.msg; m.hidden = false; if (!S.spokenOnce.frame) { S.spokenOnce.frame = true; speak(fr.msg); } }
-    else { m.hidden = true; if (S.phase === 'ready' && !S.mini && !isGen() && !S.paused && !S.rest) setState(S.tracker && S.tracker.armed ? 'Pronto: vai' : !restGate() ? 'Recupera ancora un attimo' : 'Mettiti in posizione e resta fermo un attimo', S.tracker && S.tracker.armed ? 'go' : ''); }
+    else { m.hidden = true; if (S.phase === 'ready' && !S.mini && !isGen() && !S.paused && !S.rest) setState(S.tracker && S.tracker.armed ? 'Pronto: vai' : !restGate() ? 'Recupera ancora un attimo' : readyText(), S.tracker && S.tracker.armed ? 'go' : ''); }
   }
 }
 
@@ -506,6 +574,7 @@ async function begin({ demo } = {}) {
   }
   msg('');
   S.session = newSession();
+  startVoice();
   S.session.warm = S.session.warm || []; S.session.skipWu = S.session.skipWu || [];
   S.qi = Math.max(0, nextQi(0));
   S.phase = 'ready'; armTracker();
@@ -513,7 +582,7 @@ async function begin({ demo } = {}) {
   keepAwake(); renderSync(); setState('Pronto: inizia quando vuoi'); renderKgPanel(true);
   const ex = curEx(), k0 = hasKg(ex) && S.settings.kgMode === 'ask' && curKg(ex) != null && !curWu() ? '. Peso: ' + String(curKg(ex)).replace('.', ',') + ' chili, cambialo a sinistra se ne metti un altro' : '';
   if (isGen()) speak('Si parte con il riscaldamento generale: ' + (S.plan.genMin || 5) + ' minuti. Le istruzioni sono a sinistra', true);
-  else speak('Si parte. ' + (ex ? ex.n + ', ' + (curWu() ? describe(curItem()) + ', ' : '') + 'mettiti ' + (catalogFor(ex.id, ex.n).view || 'di lato') + k0 + '. Inizia quando vuoi' : ''), true);
+  else speak('Si parte. ' + (ex ? ex.n + ', ' + (curWu() ? describe(curItem()) + ', ' : '') + placeOf(ex) + k0 + '. Inizia quando vuoi' : ''), true);
   requestAnimationFrame(loop);
   if (dbx.connected()) syncNow();
 }
@@ -546,7 +615,7 @@ function makeDemo(m) {
 }
 
 function finish() {
-  S.phase = 'done'; S.session.finished = true; persist(); syncNow();
+  S.phase = 'done'; S.session.finished = true; persist(); syncNow(); stopVoice();
   $('#sh-rest').hidden = true; $('#sh-menu').hidden = true; $('#sh-done').hidden = false; $('#bar').hidden = true; $('#kgpanel').hidden = true; $('#notepanel').hidden = true;
   const sets = S.session.sets;
   const tot = sets.reduce((a, s) => a + (s.reps || 0), 0), sc = sets.filter(s => s.score != null);
@@ -567,6 +636,9 @@ function settingsHtml() {
     + '<label class="field"><span>Modello</span>' + sel('s-model', [['full', 'Completo (più preciso)'], ['lite', 'Leggero (più veloce)']], s.model) + '</label>'
     + '<label class="field"><span>Fine serie dopo</span>' + sel('s-idle', [[5, '5 secondi fermo'], [7, '7 secondi fermo'], [10, '10 secondi fermo'], [15, '15 secondi fermo']], s.idle) + '</label></div>'
     + '<div class="row"><label class="field"><span>Riscaldamento e avvicinamenti</span>' + sel('s-wu', [['guide', 'Guidali tu (non contano come serie)'], ['skip', 'Li faccio da solo, fuori dall’inquadratura']], s.wuMode) + '</label></div>'
+    + '<div class="row"><label class="field"><span>Comandi a voce</span>' + sel('s-vcmd', [['off', 'No'], ['cmd', 'Sì: «via», «fine», «pausa», «riprendi», «annulla», «più uno»'], ['go', 'Sì, e la serie parte solo quando dico «via»']], s.vcmd) + '</label></div>'
+    + (s.vcmd !== 'off' && !voiceAvailable() ? '<p class="muted">' + (homeScreenApp() ? 'Dalla schermata Home il riconoscimento vocale non c’è: apri KENSEI in Safari.' : 'Questo browser non ha il riconoscimento vocale: usa Safari su iPad (con Siri e Dettatura attivi).') + ' Il bottone Via resta.</p>' : '')
+    + (s.vcmd !== 'off' && voiceAvailable() ? '<p class="muted">Su iPad serve Siri attivo; quello che dici passa dal servizio di riconoscimento di Apple. Mentre KENSEI parla il microfono non ascolta.</p>' : '')
     + '<div class="row"><label class="field"><span>Peso dei dischi</span>' + sel('s-kg', [['ask', 'Lo scelgo io prima di ogni serie'], ['plan', 'Uso quello del Quaderno (correggo nel recupero)']], s.kgMode) + '</label></div>'
     + '<h3>Dropbox: il ponte con il Quaderno</h3>'
     + (dbx.connected() ? '<p>Collegato. Il Trainer legge da Dropbox l’allenamento mandato dal Quaderno e ci scrive ogni serie; il Quaderno la importa da solo.</p><div class="row"><button class="b small" id="s-disc">Scollega Dropbox</button></div>'
@@ -581,6 +653,7 @@ document.addEventListener('change', e => {
   else if (t.id === 's-cam') { s.cam = t.value; if (S.video) toast('Vale dal prossimo avvio'); }
   else if (t.id === 's-model') { s.model = t.value; if (S.landmarker) toast('Vale dal prossimo avvio'); }
   else if (t.id === 's-kg') { s.kgMode = t.value; renderKgPanel(); }
+  else if (t.id === 's-vcmd') { s.vcmd = t.value; saveSettings(); renderSettings(); if (S.session) startVoice(); renderReadyText(); return; }
   else if (t.id === 's-wu') { s.wuMode = t.value; if (S.plan) { setPlan(S.plan); if (S.session) { S.qi = Math.max(0, nextQi(0)); armTracker(); } } }
   else if (t.id === 'kg-in' || t.id === 'kgn-in') { setKg(curEx(), parseKg(t.value)); t.blur(); return; }
   else if (t.id === 's-idle') { s.idle = Number(t.value); if (S.tracker) S.tracker.o.idleEnd = s.idle; }
@@ -600,11 +673,11 @@ document.addEventListener('click', async e => {
   if (b.dataset.rir != null && S.lastSet) { S.lastSet.rir = Number(b.dataset.rir); renderRir(S.lastSet); persist(); return; }
   if (id === 'kg-minus' || id === 'kg-plus') { const s = S.lastSet; if (!s) return; const st = (exById(s.exId) || {}).step || 1; s.kg = Math.max(0, (s.kg ?? 0) + (id === 'kg-plus' ? st : -st)); renderKg(s); persist(); return; }
   if (b.dataset.kg || b.dataset.kgn) { const ex = curEx(); if (!hasKg(ex)) return; const v = curKg(ex) ?? 0; setKg(ex, v + Number(b.dataset.kg || b.dataset.kgn) * (ex.step || 1)); return; }
-  if (id === 'b-ready') { S.gateOpen = true; closeRest(); setState('Mettiti in posizione e resta fermo un attimo'); return; }
+  if (id === 'b-ready') { S.gateOpen = true; closeRest(); setState(readyText()); return; }
   if (id === 'b-pause') {
     S.paused = !S.paused; b.classList.toggle('on', S.paused); b.textContent = S.paused ? 'Riprendi' : 'Pausa';
     if (S.paused) { setState('In pausa: non conto niente', 'warn'); speechSynthesis.cancel(); }
-    else { if (S.tracker) { S.tracker.armed = false; S.tracker.stableSince = null; S.tracker.hist = []; } setState('Mettiti in posizione e resta fermo un attimo'); }
+    else { if (S.tracker) { S.tracker.armed = false; S.tracker.stableSince = null; S.tracker.hist = []; S.tracker.resume(); } setState(S.rest ? 'Recupero' : readyText()); renderBar(); }
     return;
   }
   if (id === 'b-undo') { undoLast(); return; }
@@ -627,14 +700,15 @@ document.addEventListener('click', async e => {
     const q = curItem(); if (!q) return;
     if (q.gen) S.session.genDone = true; else if (q.wu != null && !S.session.skipWu.includes(q.exId)) S.session.skipWu.push(q.exId);
     persist(); S.mini = null; S.qi = nextQi(S.qi); if (S.qi < 0) { finish(); return; } armTracker(); setState('Pronto: inizia quando vuoi');
-    speak('Ok. ' + describe(curItem()) + (curEx() ? ', mettiti ' + (catalogFor(curEx().id, curEx().n).view || 'di lato') : ''), true); return;
+    speak('Ok. ' + describe(curItem()) + (curEx() ? ', ' + placeOf(curEx()) : ''), true); return;
   }
   if (id === 'b-end' && isGen()) { $('#b-skip').click(); return; }
+  if (id === 'b-end' && goMode() && S.tracker && !S.tracker.armed && !S.tracker.timeOnly) { goNow(); return; }
   if (id === 'b-end') {
     if (!S.tracker) return;
     const t = now();
     if (S.tracker.timeOnly) {
-      if (S.phase !== 'set') { S.timeStart = t; S.phase = 'set'; setState('A tempo: tocca Fine serie quando hai finito', 'go'); speak('Via'); return; }
+      if (S.phase !== 'set') { S.timeStart = t; S.phase = 'set'; setState('A tempo: tocca Fine serie quando hai finito', 'go'); speak('Tempo partito'); return; }
       const ex = curEx(), secs = Math.round(t - S.timeStart);
       endSet({ exId: ex.id, reps: ex.k === 'carry' ? (ex.r ? ex.r[0] : secs) : secs, partials: 0, tStart: S.timeStart, tEnd: t, dur: secs, faults: [], repsDetail: [] }, t); return;
     }
@@ -648,7 +722,7 @@ document.addEventListener('click', async e => {
     let qi = S.queue.findIndex(q => q.exId === target && !itemDone(q)); if (qi < 0) qi = S.queue.findIndex(q => q.exId === target && q.wu == null && q.set >= done); if (qi < 0) qi = S.queue.findIndex(q => q.exId === target && q.wu == null);
     S.mini = null;
     S.qi = qi; armTracker(); if (S.phase === 'rest' && S.rest) openRest(S.rest.set, S.rest.target, S.rest.t0);
-    speak(curEx().n + ', ' + describe(curItem()) + ', mettiti ' + (catalogFor(curEx().id, curEx().n).view || 'di lato'), true); return;
+    speak(curEx().n + ', ' + describe(curItem()) + ', ' + placeOf(curEx()), true); return;
   }
   if (id === 'b-menu') { renderMenu(); $('#sh-menu').hidden = false; return; }
   if (id === 'm-resume') { $('#sh-menu').hidden = true; return; }

@@ -85,7 +85,7 @@ export class Median {
    range: valori tipici [riposo, punto lontano] prima della calibrazione; minAmp: ampiezza minima di una ripetizione
    ids: punti che devono essere visibili */
 const ang = (P, s, a, b, c) => angle(P[s[a]], P[s[b]], P[s[c]]);
-const LEGS = ['sh', 'hip', 'kn', 'an'], ARMS = ['sh', 'el', 'wr', 'hip'];
+const LEGS = ['sh', 'hip', 'kn', 'an'], ARMS = ['sh', 'el', 'wr', 'hip'], UPPER = ['sh', 'el', 'wr'];
 export const FAMILIES = {
   knee:     { plane: 'sag', signal: (P, s) => ang(P, s, 'hip', 'kn', 'an'), range: [170, 90], awayIsEcc: true, minAmp: 30, ids: ['hip', 'kn', 'an'], need: LEGS, what: 'angolo del ginocchio' },
   legext:   { feetMove: true, plane: 'sag', signal: (P, s) => ang(P, s, 'hip', 'kn', 'an'), range: [95, 165], awayIsEcc: false, minAmp: 30, ids: ['hip', 'kn', 'an'], need: LEGS, what: 'angolo del ginocchio' },
@@ -170,14 +170,14 @@ export const CATALOG = {
   est_ovh: { f: 'ohext', checks: ['extLockout', 'extDeep', 'elbowUp'], view: 'di lato' },
   tr_est_ovh: { f: 'ohext', checks: ['extLockout', 'extDeep', 'elbowUp'], view: 'di lato' },
   oh_1arm: { f: 'ohext', side: true, checks: ['extLockout', 'extDeep'], view: 'di lato' },
-  jm_press: { f: 'press', checks: ['pressLockout', 'jmDepth'], view: 'di lato' },
+  jm_press: { f: 'press', checks: ['pressLockout', 'jmDepth'], upper: true, anyPlane: true, view: 'di fronte', where: 'iPad ai piedi della panca, rivolto verso di te' },
   // spinta
-  panca_bil: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
-  incl_bench: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
-  incl_db_press: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
-  db_press: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
-  panca_stretta: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
-  inv_bench: { f: 'press', checks: ['pressLockout', 'pressDepth'], view: 'di lato' },
+  panca_bil: { f: 'press', checks: ['pressLockout', 'pressDepth'], upper: true, anyPlane: true, view: 'di fronte', where: 'iPad ai piedi della panca, rivolto verso di te' },
+  incl_bench: { f: 'press', checks: ['pressLockout', 'pressDepth'], upper: true, anyPlane: true, view: 'di fronte', where: 'iPad ai piedi della panca, rivolto verso di te' },
+  incl_db_press: { f: 'press', checks: ['pressLockout', 'pressDepth'], upper: true, anyPlane: true, view: 'di fronte', where: 'iPad ai piedi della panca, rivolto verso di te' },
+  db_press: { f: 'press', checks: ['pressLockout', 'pressDepth'], upper: true, anyPlane: true, view: 'di fronte', where: 'iPad ai piedi della panca, rivolto verso di te' },
+  panca_stretta: { f: 'press', checks: ['pressLockout', 'pressDepth'], upper: true, anyPlane: true, view: 'di fronte', where: 'iPad ai piedi della panca, rivolto verso di te' },
+  inv_bench: { f: 'press', checks: ['pressLockout', 'pressDepth'], upper: true, anyPlane: true, view: 'di fronte', where: 'iPad ai piedi della panca, rivolto verso di te' },
   push_espl: { f: 'press', expl: true, checks: ['bodyLine'], view: 'di lato' },
   push_clap: { f: 'press', expl: true, checks: ['bodyLine'], view: 'di lato' },
   diamond: { f: 'press', checks: ['bodyLine', 'pressLockout', 'pushDepth'], view: 'di lato' },
@@ -216,7 +216,7 @@ export const CATALOG = {
   rev_fly: { f: 'raise', checks: ['rearHeight'], view: 'di fronte' }, incl_rev_fly: { f: 'raise', checks: ['rearHeight'], view: 'di fronte' },
   alz_y: { f: 'raise', checks: ['yReach'], view: 'di lato', anyPlane: true }, y_incl: { f: 'raise', checks: ['yReach'], view: 'di lato', anyPlane: true },
   upright: { f: 'upright', checks: ['uprightHeight', 'uprightTooHigh'], view: 'di fronte' },
-  incl_fly: { f: 'fly', checks: ['flyDepth', 'flyElbows'], view: 'di fronte' }, croci: { f: 'fly', checks: ['flyDepth', 'flyElbows'], view: 'di fronte' },
+  incl_fly: { f: 'fly', checks: ['flyDepth', 'flyElbows'], upper: true, anyPlane: true, view: 'di fronte', where: 'iPad ai piedi della panca, rivolto verso di te' }, croci: { f: 'fly', checks: ['flyDepth', 'flyElbows'], upper: true, anyPlane: true, view: 'di fronte', where: 'iPad ai piedi della panca, rivolto verso di te' },
   pullover: { f: 'pullover', view: 'di lato' },
   // addome
   knee_raise: { f: 'kneeraise', checks: ['kneeHigh', 'swing'], view: 'di lato' },
@@ -226,6 +226,8 @@ export const CATALOG = {
   lm_180: { f: 'rot', expl: true, view: 'di fronte' },
   suitcase: { f: 'time' }, tr_copen: { f: 'time' }
 };
+// gli esercizi distesi o seduti in panca (petto, JM press, croci) guardano solo spalle, gomiti e polsi:
+// le gambe, vicine all'iPad ai piedi della panca, possono uscire dall'inquadratura o coprirsi senza disturbare il conteggio
 // esercizio sconosciuto: si indovina la famiglia dal nome
 export function catalogFor(id, name = '') {
   if (CATALOG[id]) return CATALOG[id];
@@ -370,7 +372,7 @@ function auxOf(P, img, s, ctx) {
     // mento sopra le mani: bocca rispetto ai polsi (positivo = bocca sotto)
     o.chin = (mid(I[L.mouthL], I[L.mouthR]).y - mid(I[L.lWr], I[L.rWr]).y) * mi;
     o.hipX = mid(I[L.lHip], I[L.rHip]).x * mi;
-    o.footX = (!ctx.feetMove && ((img[L.lAn].visibility ?? 1) > 0.5 || (img[L.rAn].visibility ?? 1) > 0.5) ? mid(I[L.lAn], I[L.rAn]).x : I[s.hip].x) * mi;
+    o.footX = (ctx.upper ? I[s.sh].x : !ctx.feetMove && ((img[L.lAn].visibility ?? 1) > 0.5 || (img[L.rAn].visibility ?? 1) > 0.5) ? mid(I[L.lAn], I[L.rAn]).x : I[s.hip].x) * mi;
     // distanza verticale spalla-orecchio in larghezze di spalle (si accorcia se alzi le spalle)
     o.neck = (I[s.sh].y - I[s.ear].y) / Math.max(1e-6, dist(I[L.lSh], I[L.rSh]));
   }
@@ -521,7 +523,7 @@ export class SetTracker {
   // ex = voce del piano {id, n, t, side, rir, r, kg...}
   constructor(ex, opts = {}) {
     this.ex = ex; this.cfg = catalogFor(ex.id, ex.n); this.fam = FAMILIES[this.cfg.f]; this.o = Object.assign({}, DEFAULTS, opts);
-    this.tempo = parseTempo(ex.t); this.reset();
+    this.tempo = parseTempo(ex.t); this.need = this.cfg.upper ? UPPER : this.fam.need; this.reset();
   }
   reset() {
     const f = this.fam;
@@ -545,14 +547,18 @@ export class SetTracker {
   }
   _points(w, img) { return this.mode === '2d' && img ? flat(img, this.o.aspect) : w; }
   _ctx(P, img, k, w) {
-    const ctx = { sideKey: k, facing: this.facing, m: 1, W: this.view === 'front' && w ? w : null, feetMove: this.fam.feetMove };
+    const ctx = { sideKey: k, facing: this.facing, m: 1, W: this.view === 'front' && w ? w : null, feetMove: this.fam.feetMove, upper: this.cfg.upper };
     // busto dal 3D (vista di fronte): filtrato, un oscillazione vera dura quasi un secondo, il tremolio di MediaPipe no
     if (ctx.W) { if (this.torsoT !== this.frameT) { this.torsoT = this.frameT; this.torsoV = this.torsoF.f(torsoFromVertical(w), this.frameT); } ctx.torsoW = this.torsoV; }
     const s = SIDE[k] || SIDE.L;
     if (this.mode === '2d') { if (this.m0 == null) { const seg = dist(P[s.sh], P[s.hip]) + dist(P[s.hip], P[s.kn]) + dist(P[s.kn], P[s.an]); this.m0 = 1.4 / Math.max(0.05, seg); } ctx.m = this.m0; }
     if (img) {
       ctx.I = flat(img, this.o.aspect);
-      if (this.mi0 == null) { const seg = dist(ctx.I[s.sh], ctx.I[s.hip]) + dist(ctx.I[s.hip], ctx.I[s.kn]) + dist(ctx.I[s.kn], ctx.I[s.an]); this.mi0 = 1.4 / Math.max(0.05, seg); }
+      if (this.mi0 == null) {
+        // metri per unità d'immagine: dal corpo (spalla-anca-ginocchio-caviglia ≈ 1,4 m) o, in panca, dal braccio (≈ 0,57 m)
+        const seg = this.cfg.upper ? dist(ctx.I[s.sh], ctx.I[s.el]) + dist(ctx.I[s.el], ctx.I[s.wr]) : dist(ctx.I[s.sh], ctx.I[s.hip]) + dist(ctx.I[s.hip], ctx.I[s.kn]) + dist(ctx.I[s.kn], ctx.I[s.an]);
+        this.mi0 = (this.cfg.upper ? 0.57 : 1.4) / Math.max(0.03, seg);
+      }
       ctx.mi = this.mi0;
     }
     return ctx;
@@ -561,7 +567,7 @@ export class SetTracker {
   // conta solo dopo che sei rimasto fermo in posizione per un attimo, con tutto il corpo inquadrato
   _arming(w, img, t) {
     if (!this.canArm) { this.stableSince = null; return false; }
-    const okFrame = img ? framing(img, this.fam.need).ok : true;
+    const okFrame = img ? framing(img, this.need).ok : true;
     if (!okFrame) { this.stableSince = null; this.hist = []; this.armFilter.reset(); return false; }
     const d = this._decide(img);
     if (this.mode !== d.mode) { this.mode = d.mode; this.hist = []; this.armFilter.reset(); }
@@ -582,10 +588,12 @@ export class SetTracker {
     // quanto si sposta il bacino, in lunghezze del busto nell'immagine (vale in piedi e sdraiato)
     let hx = 0;
     if (img) {
-      const I = flat(img, this.o.aspect), vL = img[L.lHip].visibility ?? 1, vR = img[L.rHip].visibility ?? 1;
-      const hp = vL > 0.5 && vR > 0.5 ? mid(I[L.lHip], I[L.rHip]) : vL >= vR ? I[L.lHip] : I[L.rHip];
-      // scala del corpo: busto + coscia, o la larghezza delle spalle se busto e cosce puntano verso la fotocamera
-      const s = SIDE[lead === 'R' ? 'R' : 'L'], len = Math.max(dist(I[s.sh], I[s.hip]) + dist(I[s.hip], I[s.kn]), 2.5 * dist(I[L.lSh], I[L.rSh]));
+      const up = this.cfg.upper, A = up ? L.lSh : L.lHip, B = up ? L.rSh : L.rHip;
+      const I = flat(img, this.o.aspect), vL = img[A].visibility ?? 1, vR = img[B].visibility ?? 1;
+      const hp = vL > 0.5 && vR > 0.5 ? mid(I[A], I[B]) : vL >= vR ? I[A] : I[B];
+      // scala del corpo: busto + coscia (in panca: il braccio), o la larghezza delle spalle se puntano verso la fotocamera
+      const s = SIDE[lead === 'R' ? 'R' : 'L'];
+      const len = Math.max(up ? dist(I[s.sh], I[s.el]) + dist(I[s.el], I[s.wr]) : dist(I[s.sh], I[s.hip]) + dist(I[s.hip], I[s.kn]), 2.5 * dist(I[L.lSh], I[L.rSh]));
       hx = this.hxMed.f(hp.x); this.bodyLen = this.bodyLen == null ? len : this.bodyLen * 0.95 + len * 0.05;
     }
     this.hist.push({ t, v: fv, hx, lead }); while (this.hist.length && t - this.hist[0].t > this.o.armDelay) this.hist.shift();
@@ -613,6 +621,17 @@ export class SetTracker {
       if (c.anchor) c.anchor(leadVal != null && (k === lead || k === 'C') ? leadVal : this.fam.center ? this.fam.center(P) : this.fam.signal(P, SIDE[k]));
     }
   }
+  // partenza a comando (voce o bottone Via): pronto subito, se il corpo è inquadrato
+  armByCommand(w, img, t) {
+    if (this.armed || this.fam.timeOnly) return [];
+    if (!w) return [{ type: 'notReady', msg: 'Non ti vedo: mettiti davanti alla fotocamera' }];
+    if (img) { const fr = framing(img, this.need); if (!fr.ok) return [{ type: 'notReady', msg: fr.msg }]; }
+    this.armNow(w, img);
+    const ev = [{ type: 'armed', t, view: this.view, mode: this.mode, byCommand: true }];
+    const want = this.cfg.view, got = this.view && VIEW_IT[this.view];
+    if (!this.hinted && want && got && want !== got && !this.cfg.anyPlane) { this.hinted = true; ev.push({ type: 'viewHint', want, got }); }
+    return ev;
+  }
   // per le prove su video già registrati: considera pronto subito (scelta di vista e lato come nell'attesa)
   armNow(w, img) {
     const d = this._decide(img); this.mode = d.mode; this.view = d.view;
@@ -623,7 +642,10 @@ export class SetTracker {
   // controlli di ampiezza affidabili solo con la vista giusta (2D sul piano del movimento)
   get romOk() { return this.mode === '2d'; }
   // un fotogramma: w = world landmarks, img = image landmarks, t secondi. Restituisce eventi
+  // dopo una pausa: il tempo fermo non conta per la fine automatica della serie
+  resume() { this._resumed = true; }
   frame(w, img, t) {
+    if (this._resumed) { this._resumed = false; if (this.lastRepT != null) this.lastRepT = t; }
     const ev = [];
     if (this.fam.timeOnly || this.ended) return ev;
     this.frameT = t;
@@ -638,7 +660,7 @@ export class SetTracker {
       return ev;
     }
     // prima della prima ripetizione: se esci dall'inquadratura o cammini via, si riparte da capo
-    if (!this.reps.length && img && !framing(img, this.fam.need).ok) { this.armed = false; this.stableSince = null; this.hist = []; ev.push({ type: 'disarmed', t }); return ev; }
+    if (!this.reps.length && img && !framing(img, this.need).ok) { this.armed = false; this.stableSince = null; this.hist = []; ev.push({ type: 'disarmed', t }); return ev; }
     const P = this._points(w, img);
     const done = [];
     if (this.fam.center) {
@@ -664,8 +686,10 @@ export class SetTracker {
       // ti sei spostato con tutto il corpo (camminata, aggiustamento): non è una ripetizione
       // (i piedi restano fermi in tutti gli esercizi tranne affondi, salti e quelli appesi alla sbarra)
       if (!r.partial && !this.cfg.legSide && !this.cfg.expl && !this.fam.oscillation && !['pull', 'kneeraise'].includes(this.cfg.f) && r.samples.length) {
-        const fx = r.samples.map(o => o.aux && o.aux.footX).filter(Number.isFinite);
-        if (fx.length && Math.max(...fx) - Math.min(...fx) > this.o.moveMax) { ev.push({ type: 'moved', rep: r }); continue; }
+        // (intervallo robusto: un punto che salta in un fotogramma non è uno spostamento)
+        const fx = r.samples.map(o => o.aux && o.aux.footX).filter(Number.isFinite).sort((a, b) => a - b);
+        const q = f => fx[Math.min(fx.length - 1, Math.max(0, Math.round(f * (fx.length - 1))))];
+        if (fx.length > 4 && q(0.95) - q(0.05) > this.o.moveMax) { ev.push({ type: 'moved', rep: r }); continue; }
       }
       const prev = this.reps[this.reps.length - 1];
       if (prev && !r.partial && this.cfg.side && prev.from !== r.from && Math.abs(prev.tEnd - r.tEnd) < this.o.mergeWin) {

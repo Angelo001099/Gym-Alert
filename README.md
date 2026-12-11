@@ -26,12 +26,12 @@ I criteri vengono dalle indicazioni tecniche di NSCA, ACE, NASM, Starting Streng
 | Esercizio | Fotocamera | Cosa conta | Cosa corregge |
 |---|---|---|---|
 | Piegamenti con battito di mani | di lato | angolo del gomito | bacino in linea (né giù né su) |
-| Panca piana bilanciere | di lato | angolo del gomito | braccia distese, giù fino al petto, ritmo di discesa |
+| Panca piana bilanciere | ai piedi della panca (gambe ignorate) o di lato | angolo del gomito | braccia distese, giù fino al petto, ritmo di discesa |
 | Trazioni zavorrate | di fronte | angolo del gomito | braccia tese in basso, mento sopra le mani, niente slancio con le gambe, ritmo di discesa |
-| Distensioni manubri panca 30° | di lato | angolo del gomito | braccia distese, giù fino al petto, ritmo di discesa |
+| Distensioni manubri panca 30° | ai piedi della panca (gambe ignorate) o di lato | angolo del gomito | braccia distese, giù fino al petto, ritmo di discesa |
 | Rematore a T con landmine | di lato | angolo del gomito | busto inclinato, busto fermo, gomito oltre il busto, allungamento in basso, ritmo di discesa |
 | Alzate laterali | di fronte | apertura del braccio | fino alla linea delle spalle, non sopra le spalle, niente slancio col busto, spalle basse, ritmo di discesa |
-| Croci su panca a 30° | di fronte | apertura delle braccia | apertura fino al petto, gomiti leggermente piegati e fermi, ritmo di discesa |
+| Croci su panca a 30° | ai piedi della panca (gambe ignorate) | apertura delle braccia | apertura fino al petto, gomiti leggermente piegati e fermi, ritmo di discesa |
 | Rematore a 1 braccio | di lato | angolo del gomito, per lato | gomito oltre il busto, allungamento in basso, busto fermo, ritmo di discesa |
 | Alzate posteriori su panca a 30° | di fronte | altezza del polso | fino alla linea delle spalle, ritmo di discesa |
 | Squat jump con manubri | di lato | angolo del ginocchio | piegata prima del salto |
@@ -42,12 +42,12 @@ I criteri vengono dalle indicazioni tecniche di NSCA, ACE, NASM, Starting Streng
 | Calf raise in piedi a 1 gamba | di lato | altezza del tallone, per lato | tallone sotto il gradino, in alto sulla punta, gamba tesa, ritmo di discesa |
 | Curl bilanciere EZ | di lato | angolo del gomito | braccio disteso in basso, chiusura completa, gomiti fermi, niente slancio col busto, ritmo di discesa |
 | Alzate laterali (leggere) | di fronte | apertura del braccio | fino alla linea delle spalle, non sopra le spalle, niente slancio col busto, spalle basse, ritmo di discesa |
-| JM press con EZ | di lato | angolo del gomito | braccia distese, avambraccio al bicipite, ritmo di discesa |
+| JM press con EZ | ai piedi della panca (gambe ignorate) o di lato | angolo del gomito | braccia distese, avambraccio al bicipite, ritmo di discesa |
 | Curl su panca inclinata 45° | di lato | angolo del gomito | braccio disteso in basso, chiusura completa, gomiti fermi, ritmo di discesa |
 | Crunch zavorrato | di lato | sollevamento del busto | scapole staccate, non diventa un sit-up, ritmo di discesa |
 | Push press landmine a 1 braccio | di lato | angolo del gomito, per lato | braccio disteso |
 | Landmine press a 1 braccio | di lato | angolo del gomito, per lato | braccio disteso, non inclinarti indietro, ritmo di discesa |
-| Panca inclinata bilanciere 30° | di lato | angolo del gomito | braccia distese, giù fino al petto, ritmo di discesa |
+| Panca inclinata bilanciere 30° | ai piedi della panca (gambe ignorate) o di lato | angolo del gomito | braccia distese, giù fino al petto, ritmo di discesa |
 | Trazioni presa larga | di fronte | angolo del gomito | braccia tese in basso, mento sopra le mani, niente slancio con le gambe, ritmo di discesa |
 | Alzate laterali sul fianco 45° | di fronte | altezza del polso, per lato | ritmo di discesa |
 | Meadows row | di lato | angolo del gomito, per lato | gomito oltre il busto, allungamento in basso, busto fermo, ritmo di discesa |
@@ -74,10 +74,21 @@ Con una sola fotocamera non si misurano bene: la schiena che si arrotonda (Media
 
 Negli esercizi a un lato, gira verso la fotocamera il lato che lavora.
 
+Nella panca (piana, inclinata, con manubri), nella JM press e nelle croci KENSEI segue solo spalle, gomiti e polsi: metti l'iPad ai piedi della panca, rivolto verso di te. Le gambe possono uscire dall'inquadratura o essere coperte, il conteggio non cambia.
+
+## Comandi a voce
+
+In Impostazioni, **Comandi a voce**:
+
+- **Sì**: puoi dire «via», «fine», «pausa», «riprendi», «annulla», «più uno», «meno uno». La serie parte anche da sola quando resti fermo in posizione.
+- **Sì, e la serie parte solo quando dico «via»**: KENSEI non conta niente finché non dici «via» (o tocchi il bottone verde **Via**). «Via» durante il recupero lo chiude e parti subito.
+
+Funziona in **Safari** su iPad (iPadOS 14.5 o successivi) con **Siri e Dettatura** attivi: l'audio va al servizio di riconoscimento di Apple. Non funziona se apri KENSEI dall'icona sulla schermata Home: lì restano i bottoni. Il microfono sente anche la voce di KENSEI: un comando che KENSEI sta pronunciando in quel momento non vale.
+
 ## Come è stato verificato
 
 - **Video reali da GitHub** passati in MediaPipe come sull'iPad: squat di lato e di fronte, curl di lato, di tre quarti e di fronte, piegamenti, trazioni, alzate laterali. KENSEI ha contato 80 ripetizioni su 81. Quella mancata cadeva mentre le mani erano fuori dall'inquadratura. Ha segnalato la profondità solo a chi restava sopra il parallelo e il bacino che cade solo nei piegamenti etichettati come sbagliati.
-- **Atleta virtuale in 3D** (`test/athlete.mjs`) con il rumore misurato sui video reali. Fa tutti i 41 esercizi della scheda da entrambi i lati, a 30 e a 15 fotogrammi al secondo, correttamente e con gli errori tipici: 217 prove (`node test/exercises.test.mjs`).
+- **Atleta virtuale in 3D** (`test/athlete.mjs`) con il rumore misurato sui video reali. Fa tutti i 41 esercizi della scheda da entrambi i lati, a 30 e a 15 fotogrammi al secondo, correttamente e con gli errori tipici; la panca anche vista dai piedi, con le gambe coperte: 229 prove (`node test/exercises.test.mjs`).
 - Da questi dati: gli angoli si calcolano sull'immagine (2D) quando la vista è quella giusta, perché il 3D di MediaPipe comprime l'ampiezza (nel curl di circa 40°).
 
 ## Prove
