@@ -244,6 +244,7 @@ def('dip_zav', { view: 'side', t: '2-0-X', prof: P(2, 1), move: (u, F) => {
 
 /* ---------- esecuzione ---------- */
 const views = (v, ex) => ex && ex.views ? ex.views.flatMap(x => x === 'side' ? ['left', 'right'] : [x]) : v === 'side' ? ['left', 'right'] : [v];
+const await_engine = await import('../js/engine.js');
 function run(ex, F, view, fps, seed) {
   const prof = ex.prof;
   const frames = film({ move: (u, t, rep) => {
@@ -266,6 +267,24 @@ function run(ex, F, view, fps, seed) {
     }
   }
   if (!set && tr.reps.length) set = tr.summary(frames[frames.length - 1].t, 'fine');
+  // misura del bilanciere contro la verità dell'atleta virtuale: node test/exercises.test.mjs <id> [vista] --vel
+  if (ARGS.includes('--vel')) {
+    const { barOf, FAMILIES } = await_engine;
+    const cfg = tr.cfg, bar = barOf(ex.id, cfg), fam = FAMILIES[cfg.f], side = tr.lead === 'R' ? 'R' : 'L';
+    const key = bar === 'wrMid' ? null : side + bar;
+    const pos = f => key ? f.J[key] : { x: (f.J.Lwr.x + f.J.Rwr.x) / 2, y: (f.J.Lwr.y + f.J.Rwr.y) / 2, z: (f.J.Lwr.z + f.J.Rwr.z) / 2 };
+    const conc = fam.awayIsEcc ? prof.c : prof.a;
+    const sm = set || tr.summary(frames[frames.length - 1].t, 'fine');
+    { const vl = k => { const v = tr.reps.map(r => r[k]).filter(x => x > 0); if (v.length < 4) return '-'; const b = Math.max(...v.slice(0, 3)), l = (v[v.length - 1] + v[v.length - 2]) / 2; return (1 - l / b).toFixed(2); };
+      console.log('      persa m/s', vl('vMean'), 'picco', vl('vPeak'), 'angolare', vl('concVel')); }
+    console.log('      voti', tr.reps.map(r => r.score).join(' '), '| serie', sm.score, '| bene:', sm.good.join(', '), '| correggi:', sm.fix, '| velocità persa', sm.vl);
+    for (const r of tr.reps) {
+      const W = frames.filter(f => f.t >= r.tStart - 0.3 && f.t <= r.tEnd + 0.3), p0 = pos(W[0]);
+      const far = Math.max(...W.map(f => { const q = pos(f); return Math.hypot(q.x - p0.x, q.y - p0.y, q.z - p0.z); }));
+      let pk = 0; for (let i = 1; i < W.length; i++) { const a = pos(W[i - 1]), b = pos(W[i]); pk = Math.max(pk, Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) / (W[i].t - W[i - 1].t)); }
+      console.log('      rip', 'escursione', r.travel, 'cm (vera', Math.round(far * 100) + ')', 'v media', r.vMean, '(vera', (far / conc).toFixed(2) + ')', 'picco', r.vPeak, '(vero', pk.toFixed(2) + ')', 'salita', r.conc, '(vera', conc + ')');
+    }
+  }
   return { set, armed, reps, partials, moved, tr };
 }
 const only = ARGS[0];

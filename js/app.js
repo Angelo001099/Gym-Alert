@@ -1,4 +1,4 @@
-import { SetTracker, buildQueue, catalogFor, framing, FAMILIES, L } from './engine.js';
+import { SetTracker, buildQueue, catalogFor, framing, FAMILIES, L, CHECK_NAMES } from './engine.js';
 import { dbx } from './dropbox.js';
 import { createListener, supported as voiceSupported, homeScreenApp } from './voice.js';
 
@@ -23,7 +23,7 @@ const FREE = [['squat_bil', 'Squat con bilanciere'], ['rdl_bil', 'Stacco rumeno 
 
 /* ---------- stato ---------- */
 const S = {
-  settings: Object.assign({ voice: true, count: true, cam: 'user', model: 'full', idle: 7, kgMode: 'ask', wuMode: 'guide', vcmd: 'off' }, store.get('settings', {})),
+  settings: Object.assign({ voice: true, count: true, cam: 'user', model: 'full', idle: 7, kgMode: 'ask', wuMode: 'guide', vcmd: 'off', height: 175 }, store.get('settings', {})),
   plan: null, queue: [], qi: 0, exIndex: [],
   session: null, tracker: null, phase: 'setup', adj: 0,
   rest: null, lastSet: null, kgSel: null, mini: null, lastWarm: null, paused: false, gateOpen: false, landmarker: null, video: null, demo: null,
@@ -167,7 +167,7 @@ function armTracker() {
   const ex = trackEx(); S.adj = 0; S.spokenOnce = {};
   if (isGen()) S.genT0 = now();
   const aspect = S.video && S.video.videoWidth ? S.video.videoWidth / S.video.videoHeight : 16 / 9;
-  S.tracker = ex ? new SetTracker(ex, { idleEnd: S.settings.idle, aspect }) : null;
+  S.tracker = ex ? new SetTracker(ex, { idleEnd: S.settings.idle, aspect, height: (Number(S.settings.height) || 175) / 100 }) : null; S.trail = []; S.lastGrade = null; renderRepStrip();
   S.gateOpen = false;
   renderHud(); renderKgPanel(true); renderNote(); renderBar();
   if (S.phase === 'ready' && !isGen() && !S.mini && !S.rest) setState(readyText());
@@ -233,7 +233,8 @@ function recordSet(sum) {
     id: uid(), exId: ex.id, name: ex.n, n, reps, partials: sum.partials, sides: sum.sides, kg: hasKg(ex) ? curKg(ex) : null, kgPlan: planKg(ex, n), rir: null, rirEst: sum.rirEst,
     tStart: sum.tStart != null ? iso(sum.tStart) : null, tEnd: iso(sum.tEnd ?? now()), dur: sum.dur,
     rest: prev && prev.tEnd && sum.tStart != null ? Math.max(0, Math.round((new Date(iso(sum.tStart)) - new Date(prev.tEnd)) / 1000)) : null,
-    ecc: sum.ecc, conc: sum.conc, vl: sum.vl, score: sum.score, view: sum.view || null, romChecked: sum.romChecked ?? null, faults: (sum.faults || []).map(f => ({ k: f.k, sev: f.sev, txt: f.txt, cue: f.cue, n: f.n })), manualAdj: S.adj || 0, repsDetail: sum.repsDetail
+    ecc: sum.ecc, conc: sum.conc, vl: sum.vl, score: sum.score, view: sum.view || null, romChecked: sum.romChecked ?? null, faults: (sum.faults || []).map(f => ({ k: f.k, sev: f.sev, txt: f.txt, cue: f.cue, n: f.n })), manualAdj: S.adj || 0, repsDetail: sum.repsDetail,
+    vel: sum.vMean ?? null, travel: sum.travel ?? null, good: sum.good || [], fix: sum.fix || null
   };
   S.session.sets.push(set); S.lastSet = set; persist();
   return set;
@@ -298,10 +299,21 @@ function renderCount(bump) {
   if (bump) { c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump'); }
 }
 function setState(text, cls = '') { const s = $('#state'); s.textContent = text; s.className = 'state ' + cls; }
+// colore del voto: verde da 85, giallo da 70, rosso sotto
+const grade = v => v == null ? '' : v >= 85 ? 'g' : v >= 70 ? 'y' : 'r';
+const ms = v => v == null ? '–' : v.toFixed(2).replace('.', ',');
+function renderRepStrip() {
+  const tr = S.tracker, el = $('#lr-reps'); if (!el) return;
+  const reps = tr ? tr.reps : [];
+  el.innerHTML = reps.slice(-10).map((r, i, a) => '<span class="rs ' + grade(r.score) + '"><i>rip ' + (reps.length - a.length + i + 1) + '</i>' + r.score + '</span>').join('');
+}
 function showLastRep(rep) {
   const box = $('#lastrep'); box.hidden = false;
-  const k = (l, v) => '<span class="lr-k">' + l + ' <b>' + v + '</b></span>';
-  $('#lr-row').innerHTML = (rep.ecc != null ? k('discesa', fmt(rep.ecc) + '"') : '') + (rep.conc != null ? k('salita', fmt(rep.conc) + '"') : '') + k('voto', rep.score);
+  const k = (l, v, c = '') => '<span class="lr-k ' + c + '">' + l + ' <b>' + v + '</b></span>';
+  $('#lr-row').innerHTML = k('voto', rep.score, 'v-' + grade(rep.score)) + (rep.vMean != null ? k('velocità', ms(rep.vMean) + ' m/s') : '') + (rep.travel != null ? k('escursione', rep.travel + ' cm') : '')
+    + (rep.ecc != null ? k('discesa', fmt(rep.ecc) + '"') : '');
+  renderRepStrip();
+  S.lastGrade = { g: rep.faults.some(f => f.sev === 'err') ? 'r' : grade(rep.score), t: now() };
   const f = rep.faults[0];
   $('#lr-fault').innerHTML = f ? '<span class="fault ' + (f.sev === 'err' ? '' : 'warn') + '">' + esc(f.cue) + '</span>' : '';
 }
@@ -363,7 +375,7 @@ function endSet(sum, t) {
   armTracker();
   if (restSec <= 0) { S.phase = 'ready'; speak(set.reps + '. Subito ' + nx.n, true); setState('Superserie: vai', 'go'); return; }
   const nk = hasKg(nx) && S.settings.kgMode === 'ask' && curKg(nx) != null ? ' Prossima serie: ' + String(curKg(nx)).replace('.', ',') + ' chili, cambialo se ne metti un altro.' : '';
-  speak('Serie finita: ' + set.reps + ' ripetizioni.' + (top ? ' Ricorda: ' + top.cue + '.' : '') + ' Recupero ' + restWords(restSec) + '.' + nk, true);
+  speak('Serie finita: ' + set.reps + ' ripetizioni' + (set.score != null && set.reps ? ', voto ' + set.score : '') + '.' + (top ? ' Ricorda: ' + top.cue + '.' : '') + ' Recupero ' + restWords(restSec) + '.' + nk, true);
   openRest(set, restSec, t);
 }
 
@@ -411,9 +423,12 @@ function openRest(set, sec, t) {
   $('#rest-target').textContent = 'Obiettivo ' + clock(sec);
   const box = (b, s) => '<div><b>' + b + '</b><span>' + s + '</span></div>';
   $('#rest-sum').innerHTML = box(set.reps, set.sides ? 'ripetizioni (sx ' + set.sides.L + ', dx ' + set.sides.R + ')' : 'ripetizioni' + (set.partials ? ', ' + set.partials + ' parziali' : ''))
-    + box(set.score ?? '–', 'voto di esecuzione') + box(set.ecc != null ? fmt(set.ecc) + '"' : '–', 'discesa media') + box(set.vl != null ? Math.round(set.vl * 100) + '%' : '–', 'velocità persa');
+    + box(set.score ?? '–', 'voto di esecuzione') + box(set.vel != null ? ms(set.vel) : '–', 'velocità media (m/s)') + box(set.vl != null ? Math.round(set.vl * 100) + '%' : '–', 'velocità persa')
+    + box(set.travel != null ? set.travel : '–', 'escursione (cm)') + box(set.ecc != null ? fmt(set.ecc) + '"' : '–', 'discesa media');
   const romNote = set.romChecked === false ? '<p class="muted" style="margin-top:10px">Profondità e ampiezza non controllate: la fotocamera non ti vedeva ' + esc(catalogFor(set.exId, set.name).view || 'di lato') + '.</p>' : '';
-  $('#rest-faults').innerHTML = romNote + (set.faults.length ? '<h3>Da correggere</h3><ul class="flist">' + set.faults.map(f => '<li class="' + (f.sev === 'err' ? 'err' : '') + '">' + esc(f.cue) + ' <span class="muted">(' + f.n + ' rip. · ' + esc(f.txt) + ')</span></li>').join('') + '</ul>' : '<p style="margin-top:12px">Esecuzione pulita in tutte le ripetizioni.</p>');
+  const good = (set.good || []).length ? '<p class="good"><b>Fatto bene:</b> ' + esc(set.good.join(' · ')) + '</p>' : '';
+  const fix = set.fix ? '<p class="fix"><b>La correzione che aiuta di più:</b> ' + esc(set.fix) + '</p>' : '';
+  $('#rest-faults').innerHTML = romNote + good + fix + (set.faults.length ? '<h3>Da correggere</h3><ul class="flist">' + set.faults.map(f => '<li class="' + (f.sev === 'err' ? 'err' : '') + '">' + esc(f.cue) + ' <span class="muted">(' + f.n + ' rip. · ' + esc(f.txt) + ')</span></li>').join('') + '</ul>' : '<p style="margin-top:12px">Esecuzione pulita in tutte le ripetizioni.</p>') + repTable(set);
   renderRir(set);
   renderKg(set); renderKgNext();
   const sel = $('#rest-ex'); sel.innerHTML = (S.plan.ex || []).map(e => '<option value="' + esc(e.id) + '"' + (e.id === set.exId ? ' selected' : '') + '>' + esc(e.n) + '</option>').join('');
@@ -421,6 +436,15 @@ function openRest(set, sec, t) {
   if (nq && nq.wu != null) { $('#next-line').textContent = nx.n + ' · ' + describe(nq) + ' · ' + placeOf(nx); setState('Recupero', 'rest'); return; }
   $('#next-line').textContent = nx ? nx.n + ', serie ' + (setsOf(nx.id).length + 1) + ' di ' + nx.s + ' · ' + (nx.topReps && !setsOf(nx.id).length ? nx.topReps : rangeStr(nx.r)) + ' rip' + (hasKg(nx) && curKg(nx) != null ? ' · ' + fmt(curKg(nx)) + ' kg' : '') + ' · ' + placeOf(nx) : '';
   setState('Recupero', 'rest');
+}
+// una riga per ripetizione: voto, velocità, escursione, tempi e controlli mancati
+function repTable(set) {
+  const R = set.repsDetail || []; if (!R.length) return '';
+  const best = Math.max(...R.map(r => r.vPeak || 0));
+  const row = (r, i) => '<tr><td class="n">' + (i + 1) + (set.sides && r.side ? ' ' + (r.side === 'L' ? 'sx' : 'dx') : '') + '</td><td class="n"><span class="rs ' + grade(r.score) + '">' + r.score + '</span></td><td class="n">' + ms(r.vMean) + '</td>'
+    + '<td class="n">' + (best && r.vPeak ? Math.round((1 - r.vPeak / best) * 100) + '%' : '–') + '</td><td class="n">' + (r.travel ?? '–') + '</td><td class="n">' + (r.ecc != null ? fmt(r.ecc) + '"' : '–') + '</td><td class="n">' + (r.conc != null ? fmt(r.conc) + '"' : '–') + '</td>'
+    + '<td>' + esc((r.failed || []).map(k => CHECK_NAMES[k] || k).join(', ') || '✓') + '</td></tr>';
+  return '<h3>Ripetizione per ripetizione</h3><div class="tscroll"><table class="reps"><thead><tr><th>Rip</th><th>Voto</th><th>m/s</th><th>sotto la migliore</th><th>cm</th><th>discesa</th><th>salita</th><th>controlli mancati</th></tr></thead><tbody>' + R.map(row).join('') + '</tbody></table></div>';
 }
 function renderRir(set) {
   const v = set.rir ?? set.rirEst;
@@ -483,6 +507,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 
 /* ---------- disegno dello scheletro ---------- */
 const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [29, 31], [27, 31], [28, 30], [30, 32], [28, 32], [15, 19], [16, 20]];
+const GRADE_COL = { g: '#3FBF6A', y: '#F2C230', r: '#E5312B' };
+const SIDE_IDX = { L: { sh: 11, el: 13, wr: 15, hip: 23, kn: 25, an: 27, heel: 29, toe: 31, idx: 19 }, R: { sh: 12, el: 14, wr: 16, hip: 24, kn: 26, an: 28, heel: 30, toe: 32, idx: 20 } };
 function draw(img) {
   const cv = $('#overlay'), ctx = cv.getContext('2d');
   const W = cv.clientWidth, H = cv.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -493,17 +519,50 @@ function draw(img) {
   const vw = S.video && S.video.videoWidth || 16, vh = S.video && S.video.videoHeight || 9;
   const sc = S.demo ? Math.min(W / vw, H / vh) : Math.max(W / vw, H / vh), ox = (W - vw * sc) / 2, oy = (H - vh * sc) / 2;
   const P = i => [ox + img[i].x * vw * sc, oy + img[i].y * vh * sc];
+  const Q = o => [ox + o.x * vw * sc, oy + o.y * vh * sc];
   const seen = i => (img[i].visibility ?? 1) > 0.4;
-  ctx.lineCap = 'round'; ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(242,194,48,.95)';
-  for (const [a, b] of BONES) { if (!seen(a) || !seen(b)) continue; const p = P(a), q = P(b); ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke(); }
+  const tr = S.tracker, live = tr && tr.fam && !tr.fam.timeOnly ? tr.live() : null;
+  const side = live && live.side === 'R' ? SIDE_IDX.R : live && live.side === 'L' ? SIDE_IDX.L : tr && (tr.sideSeen.R || 0) > (tr.sideSeen.L || 0) ? SIDE_IDX.R : SIDE_IDX.L;
+  // le linee del movimento che conta prendono il colore dell'ultima ripetizione: verde pulita, gialla con un difetto, rossa con un errore
+  const chain = new Set();
+  if (tr && tr.fam && tr.fam.ids) { const ids = tr.fam.ids.map(n => side[n]).filter(x => x != null); for (let i = 0; i + 1 < ids.length; i++) chain.add(ids[i] + '-' + ids[i + 1]).add(ids[i + 1] + '-' + ids[i]); }
+  if (tr && tr.fam && tr.fam.cids) { chain.add('11-13').add('13-11').add('12-14').add('14-12'); }
+  const gc = S.lastGrade && tr && tr.reps.length ? GRADE_COL[S.lastGrade.g] : null;
+  ctx.lineCap = 'round';
+  // prima le altre, poi quelle del movimento (sopra)
+  for (const [a, b] of [...BONES].sort((x, y) => chain.has(x[0] + '-' + x[1]) - chain.has(y[0] + '-' + y[1]))) {
+    if (!seen(a) || !seen(b)) continue; const p = P(a), q = P(b), hot = chain.has(a + '-' + b);
+    ctx.lineWidth = hot ? 9 : 6; ctx.strokeStyle = hot && gc ? gc : hot ? 'rgba(244,241,234,.95)' : 'rgba(242,194,48,.85)';
+    ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+  }
   ctx.fillStyle = '#F4F1EA';
   for (let i = 11; i < 33; i++) { if (!seen(i)) continue; const p = P(i); ctx.beginPath(); ctx.arc(p[0], p[1], 5, 0, 7); ctx.fill(); }
-  // l’angolo che conta, sulla giuntura che lavora
-  const tr = S.tracker; if (!tr || !tr.fam || !tr.fam.ids) return;
-  const live = tr.live(); if (!live || live.value == null) return;
-  const sideL = live.side ? live.side !== 'R' : (tr.sideSeen.L || 0) >= (tr.sideSeen.R || 0), side = sideL ? { sh: 11, el: 13, wr: 15, hip: 23, kn: 25, an: 27, heel: 29, toe: 31, idx: 19 } : { sh: 12, el: 14, wr: 16, hip: 24, kn: 26, an: 28, heel: 30, toe: 32, idx: 20 };
-  const j = side[tr.fam.ids[1] || tr.fam.ids[0]]; if (j == null) return;
+  if (!live) return;
+  // percorso del bilanciere negli ultimi 4 secondi: linea a puntini
+  if (S.trail && S.trail.length > 1) {
+    ctx.fillStyle = 'rgba(244,241,234,.9)';
+    for (let i = 0; i < S.trail.length; i += 2) { const o = S.trail[i], p = Q(o), age = (now() - o.t) / 4; ctx.globalAlpha = Math.max(0.15, 1 - age); ctx.beginPath(); ctx.arc(p[0], p[1], 3.2, 0, 7); ctx.fill(); }
+    ctx.globalAlpha = 1;
+    const e = Q(S.trail[S.trail.length - 1]); ctx.strokeStyle = '#4FC3F7'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(e[0], e[1], 10, 0, 7); ctx.stroke();
+  }
+  if (live.value == null || !tr.fam.ids) return;
+  const ids = tr.fam.ids, j = side[ids[1] || ids[0]]; if (j == null) return;
   const p = P(j);
+  // il fantasma: dove deve arrivare il segmento che si muove (angolo bersaglio dell'esercizio), tratteggiato
+  if (ids.length === 3 && tr.mode === '2d' && /angolo/.test(tr.fam.what) && Array.isArray(tr.fam.range) && tr.armed) {
+    const a = side[ids[0]], c = side[ids[2]];
+    if (a != null && c != null && seen(a) && seen(c)) {
+      const pa = P(a), pc = P(c), ux = pa[0] - p[0], uy = pa[1] - p[1], cx = pc[0] - p[0], cy = pc[1] - p[1];
+      const len = Math.hypot(cx, cy), base = Math.atan2(uy, ux), cur = Math.atan2(cy, cx);
+      let d = cur - base; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+      const tgt = tr.fam.range[1] * Math.PI / 180, ang = base + Math.sign(d || 1) * tgt;
+      const gx = p[0] + Math.cos(ang) * len, gy = p[1] + Math.sin(ang) * len, reached = (live.p || 0) >= 0.95;
+      ctx.save(); ctx.setLineDash([10, 9]); ctx.lineWidth = 5; ctx.strokeStyle = reached ? 'rgba(63,191,106,.95)' : 'rgba(244,241,234,.6)';
+      ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(gx, gy); ctx.stroke(); ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(gx, gy, 9, 0, 7); ctx.stroke(); ctx.restore();
+    }
+  }
+  // l’angolo che conta, sulla giuntura che lavora
   ctx.strokeStyle = '#E5312B'; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(p[0], p[1], 26, 0, Math.PI * 2 * Math.max(0.02, Math.min(1, live.p || 0))); ctx.stroke();
   ctx.save(); ctx.translate(p[0] + 34, p[1] - 30); if (S.settings.cam === 'user' && !S.demo) ctx.scale(-1, 1);
   ctx.font = '800 30px "Barlow Condensed", sans-serif'; ctx.fillStyle = '#F4F1EA'; ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 5;
@@ -513,6 +572,11 @@ function draw(img) {
 function renderRing() {
   const live = S.tracker && S.tracker.live(), p = live && Number.isFinite(live.p) ? Math.max(0, Math.min(1, live.p)) : 0;
   $('#pos').setAttribute('stroke-dashoffset', String(326.7 * (1 - p)));
+  // scia del bilanciere e velocità adesso
+  const t = now();
+  if (live && live.bar && S.tracker.armed) { S.trail = S.trail || []; const l = S.trail[S.trail.length - 1]; if (!l || l.x !== live.bar.x || l.y !== live.bar.y) S.trail.push({ x: live.bar.x, y: live.bar.y, t }); }
+  if (S.trail) while (S.trail.length && t - S.trail[0].t > 4) S.trail.shift();
+  const sp = $('#speed'); if (sp) { const on = !!(live && live.v != null && S.tracker.armed); sp.hidden = !on; if (on) sp.innerHTML = '<b>' + ms(live.v) + '</b> m/s'; }
 }
 
 function restGate() {
@@ -634,6 +698,7 @@ function settingsHtml() {
     + '<label class="field"><span>Conta ad alta voce</span>' + sel('s-count', [['1', 'Sì'], ['0', 'No, solo correzioni']], s.count ? '1' : '0') + '</label></div>'
     + '<div class="row"><label class="field"><span>Fotocamera</span>' + sel('s-cam', [['user', 'Frontale (ti vedi)'], ['environment', 'Posteriore (più nitida)']], s.cam) + '</label>'
     + '<label class="field"><span>Modello</span>' + sel('s-model', [['full', 'Completo (più preciso)'], ['lite', 'Leggero (più veloce)']], s.model) + '</label>'
+    + '<label class="field"><span>La tua altezza (cm): trasforma i punti in centimetri e m/s</span><input id="s-height" type="number" inputmode="numeric" min="130" max="220" step="1" value="' + esc(String(s.height || 175)) + '"></label>'
     + '<label class="field"><span>Fine serie dopo</span>' + sel('s-idle', [[5, '5 secondi fermo'], [7, '7 secondi fermo'], [10, '10 secondi fermo'], [15, '15 secondi fermo']], s.idle) + '</label></div>'
     + '<div class="row"><label class="field"><span>Riscaldamento e avvicinamenti</span>' + sel('s-wu', [['guide', 'Guidali tu (non contano come serie)'], ['skip', 'Li faccio da solo, fuori dall’inquadratura']], s.wuMode) + '</label></div>'
     + '<div class="row"><label class="field"><span>Comandi a voce</span>' + sel('s-vcmd', [['off', 'No'], ['cmd', 'Sì: «via», «fine», «pausa», «riprendi», «annulla», «più uno»'], ['go', 'Sì, e la serie parte solo quando dico «via»']], s.vcmd) + '</label></div>'
@@ -657,6 +722,7 @@ document.addEventListener('change', e => {
   else if (t.id === 's-wu') { s.wuMode = t.value; if (S.plan) { setPlan(S.plan); if (S.session) { S.qi = Math.max(0, nextQi(0)); armTracker(); } } }
   else if (t.id === 'kg-in' || t.id === 'kgn-in') { setKg(curEx(), parseKg(t.value)); t.blur(); return; }
   else if (t.id === 's-idle') { s.idle = Number(t.value); if (S.tracker) S.tracker.o.idleEnd = s.idle; }
+  else if (t.id === 's-height') { const h = Math.round(Number(t.value)); if (h >= 130 && h <= 220) { s.height = h; if (S.tracker && !S.tracker.armed) S.tracker.height = h / 100; } else { toast('Altezza tra 130 e 220 cm'); t.value = s.height || 175; } }
   else if (t.id === 'rest-ex' && S.lastSet) { const ex = exById(t.value); if (ex) { S.lastSet.exId = ex.id; S.lastSet.name = ex.n; S.lastSet.n = setsOf(ex.id).filter(x => x !== S.lastSet).length; S.qi = nextQi(0); armTracker(); persist(); toast('Serie spostata su ' + ex.n); } return; }
   else return;
   saveSettings();

@@ -152,7 +152,7 @@ export function film({ move, reps, prof, view, fps = 30, seed = 1, walkIn = 0, s
     let J = skeleton(m.pose);
     J = place(J, m.anchor, m.at);
     if (t < walkIn) { const k = 1 - t / walkIn; for (const p of Object.values(J)) p.x += k * 1.6; }
-    out.push({ t, ...observe(J, cam, nf, { jitter, occlude }) });
+    out.push({ t, ...observe(J, cam, nf, { jitter, occlude }), J });
   }
   return out;
 }

@@ -9,7 +9,11 @@ Pagina: https://angelo001099.github.io/Gym-Alert/
 - **Tracciamento**: [MediaPipe Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker) (33 punti del corpo), eseguito nel browser. Il video non lascia mai l’iPad.
 - **Motore** (`js/engine.js`): per ogni esercizio del Quaderno sa quale angolo seguire (ginocchio, anca, gomito, altezza del polso…), conta le ripetizioni con una macchina a stati che si calibra sulla tua ampiezza, separa discesa e salita dalla velocità, riconosce fine serie (7" fermo), lato destro e sinistro negli esercizi a un braccio o una gamba, e controlla l’esecuzione (profondità, blocco, slancio, gomiti fermi, tempo di discesa, pause).
 - **Riscaldamento e avvicinamenti**: il Quaderno manda anche il riscaldamento generale e le serie di avvicinamento; KENSEI le guida (carico, ripetizioni, recupero breve) ma non le registra come serie di lavoro.
-- **RIR stimato** dalla velocità persa tra la ripetizione più veloce e l’ultima: si corregge con un tocco durante il recupero.
+- **Voto da 0 a 100 per ogni ripetizione**: 100 meno 15 punti per ogni errore e 6 per ogni difetto, meno fino a 10 se l'ampiezza è più corta della tua migliore e fino a 7 se scendi più veloce del ritmo. A fine serie: le due cose fatte bene (i controlli superati in almeno 8 ripetizioni su 10) e la correzione che aiuta di più.
+- **Velocità ed escursione del bilanciere**: dalla tua altezza (Impostazioni) KENSEI trasforma i punti dell'immagine in centimetri, con le proporzioni medie del corpo (Drillis e Contini). Per ogni ripetizione: escursione in cm, velocità media e di picco in m/s. Il punto seguito è il polso (bilanciere e manubri), le spalle (squat, trazioni, piegamenti, dip) o il bacino (hip thrust).
+- **RIR stimato** dalla velocità di picco persa tra la ripetizione più veloce delle prime tre e le ultime due: si corregge con un tocco durante il recupero.
+- **Sul video, dal vivo**: le linee del movimento che conta diventano verdi, gialle o rosse secondo l'ultima ripetizione; l'angolo sull'articolazione; il percorso del bilanciere a puntini negli ultimi 4 secondi; un «fantasma» tratteggiato che mostra fin dove deve arrivare il segmento che si muove (diventa verde quando ci arrivi); la velocità adesso e i voti delle ripetizioni già fatte.
+- **Nel recupero**: una riga per ripetizione con voto, m/s, quanto sei sotto la più veloce, cm, discesa, salita e controlli mancati.
 - **Ponte con il Quaderno** (`js/dropbox.js`): una cartella Dropbox dell’app. Il Quaderno ci mette l’allenamento del giorno (`piani/`), il Trainer ci scrive le serie (`live/AAAA-MM-GG.txt`) e il Quaderno le importa da solo.
 
 ## Collegare Dropbox (una volta)
@@ -90,6 +94,7 @@ Funziona in **Safari** su iPad (iPadOS 14.5 o successivi) con **Siri e Dettatura
 - **Video reali da GitHub** passati in MediaPipe come sull'iPad: squat di lato e di fronte, curl di lato, di tre quarti e di fronte, piegamenti, trazioni, alzate laterali. KENSEI ha contato 80 ripetizioni su 81. Quella mancata cadeva mentre le mani erano fuori dall'inquadratura. Ha segnalato la profondità solo a chi restava sopra il parallelo e il bacino che cade solo nei piegamenti etichettati come sbagliati.
 - **Atleta virtuale in 3D** (`test/athlete.mjs`) con il rumore misurato sui video reali. Fa tutti i 41 esercizi della scheda da entrambi i lati, a 30 e a 15 fotogrammi al secondo, correttamente e con gli errori tipici; la panca anche vista dai piedi, con le gambe coperte: 229 prove (`node test/exercises.test.mjs`).
 - Da questi dati: gli angoli si calcolano sull'immagine (2D) quando la vista è quella giusta, perché il 3D di MediaPipe comprime l'ampiezza (nel curl di circa 40°).
+- **Velocità ed escursione contro la verità dell'atleta virtuale** (squat, curl, panca dai piedi, stacco rumeno, alzate laterali, leg extension): escursione entro il 10% (di solito 2-6 cm in meno), velocità di picco entro l'8%, velocità media entro il 10-15%. A ripetizioni identiche la velocità media sbagliava la perdita fino al 17%, quella di picco al massimo dell'8%: per questo il RIR si stima dal picco. I valori assoluti in m/s sono indicativi; conta come cambiano dentro la serie.
 
 ## Prove
 
@@ -97,6 +102,7 @@ Funziona in **Safari** su iPad (iPadOS 14.5 o successivi) con **Siri e Dettatura
 node test/engine.test.mjs       # motore: conteggio, fermo, entrata in scena, superserie
 node test/exercises.test.mjs    # tutti gli esercizi della scheda con l'atleta virtuale
 node test/exercises.test.mjs squat_bil --why   # perché un esercizio non parte
+node test/exercises.test.mjs squat_bil left --fault= --vel   # cm e m/s misurati contro quelli veri, voti
 ```
 
 La modalità **Prova senza fotocamera** (`?demo`) usa lo scheletro sintetico di `js/synth.js`.

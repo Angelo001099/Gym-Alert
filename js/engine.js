@@ -121,6 +121,17 @@ export const FAMILIES = {
   time:     { timeOnly: true, what: 'tempo' }
 };
 
+/* ---------- punto che porta il carico (il "bilanciere") per misurare escursione e velocità ----------
+   wr = polso (bilanciere, manubrio), sh = spalle (squat con bilanciere sulla schiena, trazioni, piegamenti, dip), hip = bacino */
+export const BAR = { knee: 'sh', legext: 'an', legcurl: 'an', nordic: 'sh', hinge: 'wr', thrust: 'hip', curl: 'wr', ohext: 'wr', press: 'wr', ohpress: 'wr', pull: 'sh', row: 'wr', abduct: 'wr', raise: 'wr', upright: 'wr', pullover: 'wr', rollout: 'sh', kneeraise: 'kn', crunch: 'sh', calf: 'heel', wrist: 'idx', fly: 'wrMid', rot: 'wrMid' };
+// proporzioni medie del corpo in frazioni dell'altezza (Drillis e Contini): spalla-anca-ginocchio-caviglia e braccio + avambraccio
+const BODY_CHAIN = 0.779, ARM_CHAIN = 0.332;
+export function barOf(id, cfg) {
+  // piegamenti e dip: le mani stanno ferme, si muove il corpo
+  if (/push|diamond|piegam|dip/.test(id)) return 'sh';
+  return cfg.bar || BAR[cfg.f] || 'wr';
+}
+
 /* ---------- catalogo: esercizio del quaderno → famiglia, vista e controlli ----------
    side: esercizio a un lato (conta per lato, registra il più debole); legSide: la gamba che lavora si riconosce dai piedi
    view: dove mettersi rispetto alla fotocamera; checks: controlli di esecuzione (vedi CHECKS) */
@@ -246,6 +257,8 @@ export function catalogFor(id, name = '') {
    rom: il controllo misura un'ampiezza: vale solo se la fotocamera vede il movimento di piatto (vista giusta)
    Soglie dalle indicazioni tecniche (NSCA, ACE, NASM, Starting Strength, ExRx) con margine per l'errore di MediaPipe (3–9°). */
 const F = (k, sev, cue, txt) => ({ k, sev, cue, txt });
+// nome in positivo di ogni controllo: cosa hai fatto bene quando lo superi
+export const CHECK_NAMES = Object.assign({ depthParallel: 'anca sotto il ginocchio', heels: 'talloni a terra', squatLean: 'petto alto', torsoUpright: 'busto dritto', jumpDip: 'piegata prima del salto', fullExt: 'estensione completa', extStretch: 'ritorno a ginocchio piegato', seatStill: 'bacino fermo', curlDeep: 'talloni ai glutei (90° o più)', legStretch: 'gambe quasi distese in basso', hipsDown: 'bacino sul cuscino', hingeKnees: 'ginocchia quasi tese', kneesStill: 'ginocchia ferme', hingeDepth: 'discesa fino ai femorali', hingeLockout: 'anca chiusa in alto', standKnee: 'ginocchio d’appoggio quasi teso', freeLeg: 'gamba libera in linea col busto', calfBottom: 'tallone sotto il gradino', calfTop: 'in alto sulla punta', calfKnee: 'gamba tesa', curlBottom: 'braccio disteso in basso', curlTop: 'chiusura completa', elbowDrift: 'gomiti fermi', torsoSwing: 'niente slancio col busto', armVertical: 'braccio verticale', jmDepth: 'avambraccio al bicipite', pressLockout: 'braccia distese', pressDepth: 'giù fino al petto', pushDepth: 'petto vicino a terra', bodyLine: 'bacino in linea (né giù né su)', dipDepth: 'braccio parallelo', dipTooDeep: 'non oltre il parallelo', dipTorso: 'busto dritto', lmLockout: 'braccio disteso', leanBack: 'non inclinarti indietro', hang: 'braccia tese in basso', chinOver: 'mento sopra le mani', kip: 'niente slancio con le gambe', rowTorso: 'busto a 45°', tbarTorso: 'busto inclinato', torsoStill: 'busto fermo', rowPull: 'gomito oltre il busto', rowStretch: 'allungamento in basso', abdHeight: 'fino alla linea delle spalle', abdTooHigh: 'non sopra le spalle', shrug: 'spalle basse', rearHeight: 'fino alla linea delle spalle', yReach: 'braccia in linea col busto', uprightHeight: 'gomiti fino alle spalle', uprightTooHigh: 'gomiti non sopra le spalle', flyDepth: 'apertura fino al petto', flyElbows: 'gomiti leggermente piegati e fermi', kneeHigh: 'ginocchia sopra le anche', swing: 'niente oscillazioni', crunchTop: 'scapole staccate', crunchSitup: 'non diventa un sit-up' }, { ecc: 'discesa controllata', pause: 'pausa tenuta' });
 const rng = (r, key) => r.aux[key] ? r.aux[key].max - r.aux[key].min : 0;
 const C = (rom, fn) => ({ rom, fn });
 export const CHECKS = {
@@ -373,6 +386,9 @@ function auxOf(P, img, s, ctx) {
     o.chin = (mid(I[L.mouthL], I[L.mouthR]).y - mid(I[L.lWr], I[L.rWr]).y) * mi;
     o.hipX = mid(I[L.lHip], I[L.rHip]).x * mi;
     o.footX = (ctx.upper ? I[s.sh].x : !ctx.feetMove && ((img[L.lAn].visibility ?? 1) > 0.5 || (img[L.rAn].visibility ?? 1) > 0.5) ? mid(I[L.lAn], I[L.rAn]).x : I[s.hip].x) * mi;
+    // punto del bilanciere, in metri sul piano dell'immagine (y verso il basso)
+    { const b = ctx.bar === 'wrMid' ? mid(I[L.lWr], I[L.rWr]) : ctx.bar === 'sh' && !ctx.upper && (img[L.lSh].visibility ?? 1) > 0.5 && (img[L.rSh].visibility ?? 1) > 0.5 ? mid(I[L.lSh], I[L.rSh]) : I[s[ctx.bar] ?? s.wr];
+      o.bx = b.x * mi; o.by = b.y * mi; }
     // distanza verticale spalla-orecchio in larghezze di spalle (si accorcia se alzi le spalle)
     o.neck = (I[s.sh].y - I[s.ear].y) / Math.max(1e-6, dist(I[L.lSh], I[L.rSh]));
   }
@@ -519,11 +535,43 @@ class OscCounter {
 export const DEFAULTS = { idleEnd: 7, lostEnd: 3, sideWait: 45, mergeWin: 0.7, visMin: 0.5, armDelay: 1.2, moveMax: 0.35, aspect: 16 / 9 };
 const VIEW_IT = { side: 'di lato', front: 'di fronte', '3q': 'di tre quarti' };
 
+// escursione del bilanciere (cm) e velocità di salita (m/s): media = escursione / tempo di salita, picco dalla traiettoria liscia
+function barMetrics(S, awayIsEcc, conc) {
+  const P = S.filter(o => o.aux && Number.isFinite(o.aux.bx) && Number.isFinite(o.aux.by));
+  if (P.length < 4) return {};
+  let iMax = 0; P.forEach((o, i) => { if (o.p > P[iMax].p) iMax = i; });
+  const avg = (i) => { const a = Math.max(0, i - 2), b = Math.min(P.length - 1, i + 2); let x = 0, y = 0; for (let j = a; j <= b; j++) { x += P[j].aux.bx; y += P[j].aux.by; } const n = b - a + 1; return { x: x / n, y: y / n }; };
+  const A = avg(0), F = avg(iMax), E = avg(P.length - 1);
+  const [p0, p1, i0, i1] = awayIsEcc ? [F, E, iMax, P.length - 1] : [A, F, 0, iMax];
+  const travel = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  // picco: velocità tra fotogrammi della traiettoria liscia, poi mediana su 5 (un punto che salta in un fotogramma non è un picco)
+  const sp = [];
+  for (let i = Math.max(1, i0); i <= Math.min(P.length - 1, i1); i++) { const a = avg(i - 1), b = avg(i), dt = P[i].t - P[i - 1].t; if (dt > 0.005) sp.push(Math.hypot(b.x - a.x, b.y - a.y) / dt); }
+  let peak = 0;
+  for (let i = 2; i < sp.length - 2; i++) { const w = sp.slice(i - 2, i + 3).sort((x, y) => x - y); peak = Math.max(peak, w[2]); }
+  // durata della salita dalla traiettoria: da quando il bilanciere supera il 12% della velocità di picco a quando scende sotto
+  // (sotto il 12% c'è il tremolio dei punti a bilanciere fermo)
+  // (le fasi del segnale angolare tagliano le code lente e la media risultava più alta del 10-20% sull'atleta virtuale)
+  let dur = conc;
+  if (sp.length > 4 && peak > 0) {
+    const sm = sp.map((_, i) => { const w = sp.slice(Math.max(0, i - 2), i + 3).sort((x, y) => x - y); return w[w.length >> 1]; });
+    let k = 0; sm.forEach((v, i) => { if (v > sm[k]) k = i; });
+    let a = k, b = k; while (a > 0 && sm[a - 1] > peak * 0.12) a--; while (b < sm.length - 1 && sm[b + 1] > peak * 0.12) b++;
+    const t0 = P[Math.max(1, i0) + a - 1].t, t1 = P[Math.max(1, i0) + b].t;
+    if (t1 - t0 > 0.15) dur = Math.max(conc ?? 0, t1 - t0);
+  }
+  const vMean = dur > 0.1 && travel > 0.02 ? travel / dur : null;
+  return { travel: Math.round(travel * 100), vMean: vMean == null ? null : Math.round(vMean * 100) / 100, vPeak: peak > 0 && vMean != null ? Math.round(Math.max(peak, vMean) * 100) / 100 : null, rise: Math.round((p0.y - p1.y) * 100) };
+}
+
 export class SetTracker {
   // ex = voce del piano {id, n, t, side, rir, r, kg...}
   constructor(ex, opts = {}) {
     this.ex = ex; this.cfg = catalogFor(ex.id, ex.n); this.fam = FAMILIES[this.cfg.f]; this.o = Object.assign({}, DEFAULTS, opts);
-    this.tempo = parseTempo(ex.t); this.need = this.cfg.upper ? UPPER : this.fam.need; this.reset();
+    this.tempo = parseTempo(ex.t); this.need = this.cfg.upper ? UPPER : this.fam.need; this.bar = barOf(ex.id, this.cfg);
+    // altezza in metri (dalle impostazioni): trasforma le distanze nell'immagine in centimetri veri
+    this.height = Number.isFinite(this.o.height) && this.o.height > 1.2 && this.o.height < 2.3 ? this.o.height : 1.75;
+    this.reset();
   }
   reset() {
     const f = this.fam;
@@ -547,17 +595,17 @@ export class SetTracker {
   }
   _points(w, img) { return this.mode === '2d' && img ? flat(img, this.o.aspect) : w; }
   _ctx(P, img, k, w) {
-    const ctx = { sideKey: k, facing: this.facing, m: 1, W: this.view === 'front' && w ? w : null, feetMove: this.fam.feetMove, upper: this.cfg.upper };
+    const ctx = { sideKey: k, facing: this.facing, m: 1, W: this.view === 'front' && w ? w : null, feetMove: this.fam.feetMove, upper: this.cfg.upper, bar: this.bar };
     // busto dal 3D (vista di fronte): filtrato, un oscillazione vera dura quasi un secondo, il tremolio di MediaPipe no
     if (ctx.W) { if (this.torsoT !== this.frameT) { this.torsoT = this.frameT; this.torsoV = this.torsoF.f(torsoFromVertical(w), this.frameT); } ctx.torsoW = this.torsoV; }
     const s = SIDE[k] || SIDE.L;
-    if (this.mode === '2d') { if (this.m0 == null) { const seg = dist(P[s.sh], P[s.hip]) + dist(P[s.hip], P[s.kn]) + dist(P[s.kn], P[s.an]); this.m0 = 1.4 / Math.max(0.05, seg); } ctx.m = this.m0; }
+    if (this.mode === '2d') { if (this.m0 == null) { const seg = dist(P[s.sh], P[s.hip]) + dist(P[s.hip], P[s.kn]) + dist(P[s.kn], P[s.an]); this.m0 = BODY_CHAIN * this.height / Math.max(0.05, seg); } ctx.m = this.m0; }
     if (img) {
       ctx.I = flat(img, this.o.aspect);
       if (this.mi0 == null) {
-        // metri per unità d'immagine: dal corpo (spalla-anca-ginocchio-caviglia ≈ 1,4 m) o, in panca, dal braccio (≈ 0,57 m)
+        // metri per unità d'immagine: dal corpo (spalla-anca-ginocchio-caviglia ≈ 0,78 × altezza) o, in panca, dal braccio (≈ 0,33 × altezza)
         const seg = this.cfg.upper ? dist(ctx.I[s.sh], ctx.I[s.el]) + dist(ctx.I[s.el], ctx.I[s.wr]) : dist(ctx.I[s.sh], ctx.I[s.hip]) + dist(ctx.I[s.hip], ctx.I[s.kn]) + dist(ctx.I[s.kn], ctx.I[s.an]);
-        this.mi0 = (this.cfg.upper ? 0.57 : 1.4) / Math.max(0.03, seg);
+        this.mi0 = (this.cfg.upper ? ARM_CHAIN : BODY_CHAIN) * this.height / Math.max(0.03, seg);
       }
       ctx.mi = this.mi0;
     }
@@ -611,7 +659,7 @@ export class SetTracker {
   }
   // pronto: azzera i contatori e li ancora alla posizione attuale
   _arm(P, img, lead, leadVal) {
-    this.armed = true; this.lead = lead; this.m0 = null; this.mi0 = null;
+    this.armed = true; this.lead = lead; this.m0 = null; this.mi0 = null; this.barBuf = []; this.barV = null; this.barPt = null;
     if (img) this._ctx(P, img, lead === 'C' ? 'L' : lead);
     // verso dove guardi (per capire se il busto va avanti o indietro): naso rispetto alle spalle, solo di lato
     if (img && this.mode === '2d' && this.view === 'side') { const I = flat(img, this.o.aspect), dx = I[L.nose].x - mid(I[L.lSh], I[L.rSh]).x; this.facing = Math.abs(dx) > 0.01 ? Math.sign(dx) : 0; }
@@ -662,6 +710,7 @@ export class SetTracker {
     // prima della prima ripetizione: se esci dall'inquadratura o cammini via, si riparte da capo
     if (!this.reps.length && img && !framing(img, this.need).ok) { this.armed = false; this.stableSince = null; this.hist = []; ev.push({ type: 'disarmed', t }); return ev; }
     const P = this._points(w, img);
+    this._barLive(img, t);
     const done = [];
     if (this.fam.center) {
       // segnale unico (croci, rotazioni): i punti servono tutti, ma quando ruoti uno è in parte coperto
@@ -735,16 +784,29 @@ export class SetTracker {
     const pauseAt = cfg.pauseAt || (fam.awayIsEcc ? 'far' : 'start');
     const pause = pauseAt === 'far' ? r.farPause : r.restPause;
     const ctx = { s: r.s, f: r.f, aux, peak, start, side, t3d: this.view === 'front' || this.mode === '3d' };
-    const faults = [];
-    for (const k of cfg.checks || []) { const c = CHECKS[k]; if (!c || (c.rom && !this.romOk)) continue; const x = c.fn(ctx); if (x) faults.push(x); }
+    const faults = [], failed = [];
+    for (const k of cfg.checks || []) { const c = CHECKS[k]; if (!c || (c.rom && !this.romOk)) continue; const x = c.fn(ctx); if (x) { faults.push(x); failed.push(k); } }
     // discesa troppo veloce: sotto il 45% del tempo prescritto (la misura sbaglia fino al 25-30%, verificato con l'atleta virtuale)
     if (tempo && !cfg.expl && !tempo.expl && Number.isFinite(tempo.ecc) && tempo.ecc >= 2 && ecc != null && ecc < tempo.ecc * 0.45)
       faults.push(F('ecc', ecc < tempo.ecc * 0.3 ? 'err' : 'warn', 'Più lento in discesa', 'Discesa in ' + ecc.toFixed(1) + '", obiettivo ' + tempo.ecc + '"'));
     if (tempo && Number.isFinite(tempo.pause) && tempo.pause >= 1 && pause != null && pause < tempo.pause * 0.5)
       faults.push(F('pause', 'warn', 'Tieni la pausa di ' + tempo.pause + (tempo.pause === 1 ? ' secondo' : ' secondi'), 'Pausa di ' + pause.toFixed(1) + '", obiettivo ' + tempo.pause + '"'));
-    const score = Math.max(40, 100 - faults.reduce((a, x) => a + (x.sev === 'err' ? 15 : 6), 0));
+    // controlli fatti in questa ripetizione (per dire cosa è andato bene, non solo cosa sbagli)
+    const done = (cfg.checks || []).filter(k => CHECKS[k] && !(CHECKS[k].rom && !this.romOk));
+    if (tempo && !cfg.expl && !tempo.expl && Number.isFinite(tempo.ecc) && tempo.ecc >= 2 && ecc != null) done.push('ecc');
+    if (tempo && Number.isFinite(tempo.pause) && tempo.pause >= 1 && pause != null) done.push('pause');
+    // voto: 100 meno gli errori (15 i gravi, 6 gli altri), meno fino a 10 punti se l'ampiezza è più corta della tua migliore
+    // e fino a 7 se scendi più veloce del ritmo (oltre il 20%, sotto la soglia dell'errore)
+    let score = 100 - faults.reduce((a, x) => a + (x.sev === 'err' ? 15 : 6), 0);
+    const best = Math.max(r.amp, ...this.reps.map(x => x.amp || 0));
+    if (!cfg.expl && this.reps.length && best > 0 && !faults.some(x => CHECKS[x.k] && CHECKS[x.k].rom)) score -= Math.min(10, Math.max(0, Math.round((0.92 - r.amp / best) * 60)));
+    if (done.includes('ecc') && !faults.some(x => x.k === 'ecc')) score -= Math.min(7, Math.max(0, Math.round((0.8 - ecc / tempo.ecc) * 20)));
+    score = Math.max(40, Math.min(100, score));
+    if (faults.some(x => x.k === 'ecc')) failed.push('ecc');
+    if (faults.some(x => x.k === 'pause')) failed.push('pause');
     const concVel = conc > 0.05 ? r.amp / conc : null;
-    const out = { tStart: r.tStart, tEnd: r.tEnd, ecc: round1(ecc), conc: round1(conc), pause: pause == null ? null : round1(pause), s: round1(r.s), f: round1(r.f), amp: r.amp, concVel, side, from: r.from, faults, score };
+    const bar = barMetrics(r.samples, fam.awayIsEcc, conc);
+    const out = { tStart: r.tStart, tEnd: r.tEnd, ecc: round1(ecc), conc: round1(conc), pause: pause == null ? null : round1(pause), s: round1(r.s), f: round1(r.f), amp: r.amp, concVel, side, from: r.from, faults, score, checks: done, failed, ...bar };
     if (this.debug) out.dbg = { peak, start, aux };
     return out;
   }
@@ -759,10 +821,14 @@ export class SetTracker {
   }
   sideCounts() { const o = { L: 0, R: 0 }; for (const r of this.reps) if (r.side === 'L' || r.side === 'R') o[r.side]++; return o; }
   // velocità persa tra la ripetizione migliore delle prime tre e l’ultima → RIR stimato
+  // (velocità di picco del bilanciere quando c'è per tutte, altrimenti velocità angolare: sull'atleta virtuale, a ripetizioni
+  // identiche, la velocità media sbagliava la perdita fino al 17%, il picco al massimo dell'8%)
   velocity() {
-    const v = this.reps.map(r => r.concVel).filter(x => x > 0);
+    const useM = this.reps.length && this.reps.every(r => r.vPeak > 0);
+    const v = this.reps.map(r => useM ? r.vPeak : r.concVel).filter(x => x > 0);
     if (v.length < 3) return { vl: null, rir: null };
-    const best = Math.max(...v.slice(0, 3)), last = v[v.length - 1], vl = Math.max(0, 1 - last / best);
+    // ultima = media delle ultime due (una misura sola può sbagliare del 10%)
+    const best = Math.max(...v.slice(0, 3)), last = v.length >= 4 ? (v[v.length - 1] + v[v.length - 2]) / 2 : v[v.length - 1], vl = Math.max(0, 1 - last / best);
     const rir = vl < 0.15 ? 4 : vl < 0.25 ? 3 : vl < 0.35 ? 2 : vl < 0.45 ? 1 : 0;
     return { vl: Math.round(vl * 100) / 100, rir: this.cfg.expl ? null : rir };
   }
@@ -781,21 +847,38 @@ export class SetTracker {
     for (const r of reps) for (const f of r.faults) { const o = faultCount[f.k] || (faultCount[f.k] = { k: f.k, sev: f.sev, cue: f.cue, txt: f.txt, n: 0 }); o.n++; if (f.sev === 'err') o.sev = 'err'; }
     const faults = Object.values(faultCount).sort((a, b) => b.n - a.n);
     const score = reps.length ? Math.round(reps.reduce((a, r) => a + r.score, 0) / reps.length) : null;
+    // i due punti forti (controlli superati in almeno 8 ripetizioni su 10) e la correzione che aiuta di più
+    const pass = {}; for (const r of reps) for (const k of r.checks || []) { const o = pass[k] || (pass[k] = { n: 0, ok: 0 }); o.n++; if (!(r.failed || []).includes(k)) o.ok++; }
+    const good = Object.entries(pass).filter(([, o]) => o.n && o.ok / o.n >= 0.8).sort((a, b) => b[1].ok / b[1].n - a[1].ok / a[1].n).slice(0, 2).map(([k]) => CHECK_NAMES[k] || k);
+    const fix = faults.length ? faults[0].cue : null;
     const lastT = reps.length ? reps[reps.length - 1].tEnd : t;
     return {
       exId: this.ex.id, reps: count, partials: this.partials, sides: this.cfg.side ? sides : null,
       tStart: this.started, tEnd: lastT, dur: this.started != null ? round1(lastT - this.started) : null,
       ecc: eccs.length ? round1(avgOf(eccs)) : null, conc: concs.length ? round1(avgOf(concs)) : null,
-      vl: v.vl, rirEst: v.rir, score, faults, why, view: this.view, romChecked: this.romOk,
-      repsDetail: reps.map(r => ({ ecc: r.ecc, conc: r.conc, pause: r.pause, s: r.s, f: r.f, score: r.score, side: r.side, faults: r.faults.map(f => f.k) }))
+      vl: v.vl, rirEst: v.rir, score, faults, good, fix, why, view: this.view, romChecked: this.romOk,
+      vMean: reps.some(r => r.vMean > 0) ? Math.round(avgOf(reps.map(r => r.vMean).filter(x => x > 0)) * 100) / 100 : null,
+      travel: reps.some(r => r.travel > 0) ? Math.round(avgOf(reps.map(r => r.travel).filter(x => x > 0))) : null,
+      repsDetail: reps.map(r => ({ ecc: r.ecc, conc: r.conc, pause: r.pause, s: r.s, f: r.f, score: r.score, side: r.side, faults: r.faults.map(f => f.k), checks: r.checks, failed: r.failed, vMean: r.vMean, vPeak: r.vPeak, travel: r.travel }))
     };
+  }
+  // punto del bilanciere per l'interfaccia: posizione nell'immagine (per la scia) e velocità adesso in m/s
+  _barLive(img, t) {
+    if (!img || this.mi0 == null) return;
+    const k = this.lead === 'R' ? 'R' : 'L', s = SIDE[k], vis2 = (a, b) => (img[a].visibility ?? 1) > 0.5 && (img[b].visibility ?? 1) > 0.5;
+    const pick = I => this.bar === 'wrMid' ? mid(I[L.lWr], I[L.rWr]) : this.bar === 'sh' && !this.cfg.upper && vis2(L.lSh, L.rSh) ? mid(I[L.lSh], I[L.rSh]) : I[s[this.bar] ?? s.wr];
+    const raw = pick(img), F = pick(flat(img, this.o.aspect));
+    this.barPt = { x: raw.x, y: raw.y };
+    const b = this.barBuf || (this.barBuf = []); b.push({ t, x: F.x * this.mi0, y: F.y * this.mi0 });
+    while (b.length && t - b[0].t > 0.25) b.shift();
+    if (b.length >= 3 && t - b[0].t > 0.1) { const a = b[0], z = b[b.length - 1], v = Math.hypot(z.x - a.x, z.y - a.y) / (z.t - a.t); this.barV = this.barV == null ? v : this.barV * 0.6 + v * 0.4; }
   }
   // stato per l’interfaccia: segnale filtrato del lato seguito, posizione 0..1
   live() {
     const cs = Object.entries(this.counters);
     if (!cs.length) return null;
     const pick = this.lead && this.counters[this.lead] ? this.counters[this.lead] : cs.sort((a, b) => (this.sideSeen[b[0]] ?? 1) - (this.sideSeen[a[0]] ?? 1))[0][1];
-    return { value: pick.last, p: pick.lastP, what: this.fam.what, side: this.lead };
+    return { value: pick.last, p: pick.lastP, what: this.fam.what, side: this.lead, bar: this.barPt || null, v: this.armed ? this.barV ?? null : null, target: pick.a1, start: pick.a0 };
   }
 }
 function legSideOf(samples) {

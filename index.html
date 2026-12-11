@@ -80,6 +80,8 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .count-lbl{font:700 22px/1 var(--head);color:var(--dim)}
 .state{font:700 20px/1.1 var(--head);padding:8px 14px;border-radius:8px;background:rgba(28,32,35,.82);text-align:center;max-width:300px}
 .state.go{background:var(--green)}.state.rest{background:var(--blue)}.state.warn{background:var(--red)}
+.speed{font:700 20px/1 var(--head);color:var(--dim);background:rgba(28,32,35,.7);padding:6px 10px;border-radius:8px}
+.speed b{font-size:30px;color:#4FC3F7}
 </style>
 <section class="board" aria-live="polite">
   <div class="ring">
@@ -87,6 +89,7 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
     <div class="count" id="count">0</div>
   </div>
   <div class="count-lbl" id="count-lbl">ripetizioni</div>
+  <div class="speed" id="speed" hidden></div>
   <div class="state" id="state">In attesa</div>
 </section>
 
@@ -95,11 +98,17 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .lr-row{display:flex;gap:8px;flex-wrap:wrap}
 .lr-k{font:700 20px/1 var(--head);padding:7px 10px;border-radius:6px;background:rgba(28,32,35,.82);white-space:nowrap}
 .lr-k b{font-size:26px}
+.lr-k.v-g{background:#2E8B57}.lr-k.v-y{background:var(--yellow);color:#1C2023}.lr-k.v-r{background:var(--red)}
+.lr-reps{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.rs{display:inline-flex;align-items:baseline;gap:5px;font:800 22px/1 var(--head);padding:5px 8px;border-radius:6px;background:rgba(28,32,35,.85);border-bottom:4px solid var(--dim)}
+.rs i{font:600 13px/1 var(--body);font-style:normal;color:var(--dim)}
+.rs.g{border-bottom-color:#3FBF6A}.rs.y{border-bottom-color:var(--yellow)}.rs.r{border-bottom-color:var(--red)}
 .fault{margin-top:8px;font:700 26px/1.1 var(--head);padding:8px 12px;border-radius:8px;background:var(--red);display:inline-block}
 .fault.warn{background:var(--yellow);color:#1C2023}
 .frame-msg{position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);font:800 32px/1.1 var(--head);background:rgba(229,49,43,.92);padding:14px 20px;border-radius:12px;text-align:center;max-width:80vw}
 </style>
 <section class="lastrep" id="lastrep" hidden>
+  <div class="lr-reps" id="lr-reps"></div>
   <div class="lr-row" id="lr-row"></div>
   <div id="lr-fault"></div>
 </section>
@@ -180,6 +189,14 @@ code{background:#0F1214;padding:2px 6px;border-radius:5px;overflow-wrap:anywhere
 .sum div{background:var(--floor2);border-radius:10px;padding:10px 12px}
 .sum b{display:block;font:800 34px/1 var(--head)}
 .sum span{font-size:14px;color:var(--dim)}
+.good,.fix{margin:12px 0 0;padding:10px 12px;border-radius:10px;font-size:17px;line-height:1.35}
+.good{background:rgba(63,191,106,.16);border-left:5px solid #3FBF6A}.fix{background:rgba(242,194,48,.14);border-left:5px solid var(--yellow)}
+.tscroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table.reps{border-collapse:collapse;width:100%;font-size:16px;margin-top:6px}
+table.reps th{font:600 13px/1.2 var(--body);color:var(--dim);text-align:left;padding:6px 8px;border-bottom:1px solid rgba(244,241,234,.15)}
+table.reps td{padding:6px 8px;border-bottom:1px solid rgba(244,241,234,.08)}
+table.reps td.n{font:700 19px/1 var(--head);white-space:nowrap}
+table.reps .rs{font-size:19px;padding:3px 7px}
 .flist{margin:8px 0 0;padding-left:20px}
 .err{color:#FFB4A8}
 table{width:100%;border-collapse:collapse;font-size:16px;margin-top:8px}
