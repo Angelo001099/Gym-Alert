@@ -330,6 +330,8 @@ function onEvents(evs, t) {
     }
     if (e.type === 'rep') {
       renderCount(true); showLastRep(e.rep);
+      // dopo una pausa la serie riprende: lo stato torna «Serie in corso» alla prima ripetizione
+      if (S.phase === 'set' && !S.paused) setState('Serie in corso', 'go');
       const n = Number($('#count').textContent);
       const ex = curEx(); let say = S.settings.count ? (n <= 10 ? NUM[n] : String(n)) : '';
       if (e.cue) say = (say ? say + '. ' : '') + e.cue;
@@ -507,6 +509,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 
 /* ---------- disegno dello scheletro ---------- */
 const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [29, 31], [27, 31], [28, 30], [30, 32], [28, 32], [15, 19], [16, 20]];
+const GHOST = new Set(['curl', 'ohext', 'legext', 'legcurl', 'wrist', 'abduct']);
 const GRADE_COL = { g: '#3FBF6A', y: '#F2C230', r: '#E5312B' };
 const SIDE_IDX = { L: { sh: 11, el: 13, wr: 15, hip: 23, kn: 25, an: 27, heel: 29, toe: 31, idx: 19 }, R: { sh: 12, el: 14, wr: 16, hip: 24, kn: 26, an: 28, heel: 30, toe: 32, idx: 20 } };
 function draw(img) {
@@ -549,7 +552,9 @@ function draw(img) {
   const ids = tr.fam.ids, j = side[ids[1] || ids[0]]; if (j == null) return;
   const p = P(j);
   // il fantasma: dove deve arrivare il segmento che si muove (angolo bersaglio dell'esercizio), tratteggiato
-  if (ids.length === 3 && tr.mode === '2d' && /angolo/.test(tr.fam.what) && Array.isArray(tr.fam.range) && tr.armed) {
+  // solo dove il segmento vicino resta fermo (braccio nel curl, coscia nella leg extension, busto nelle alzate laterali):
+  // nello squat o nella panca si muovono entrambi e il bersaglio disegnato sarebbe sbagliato
+  if (ids.length === 3 && GHOST.has(tr.cfg.f) && tr.mode === '2d' && Array.isArray(tr.fam.range) && tr.armed) {
     const a = side[ids[0]], c = side[ids[2]];
     if (a != null && c != null && seen(a) && seen(c)) {
       const pa = P(a), pc = P(c), ux = pa[0] - p[0], uy = pa[1] - p[1], cx = pc[0] - p[0], cy = pc[1] - p[1];
@@ -576,7 +581,7 @@ function renderRing() {
   const t = now();
   if (live && live.bar && S.tracker.armed) { S.trail = S.trail || []; const l = S.trail[S.trail.length - 1]; if (!l || l.x !== live.bar.x || l.y !== live.bar.y) S.trail.push({ x: live.bar.x, y: live.bar.y, t }); }
   if (S.trail) while (S.trail.length && t - S.trail[0].t > 4) S.trail.shift();
-  const sp = $('#speed'); if (sp) { const on = !!(live && live.v != null && S.tracker.armed); sp.hidden = !on; if (on) sp.innerHTML = '<b>' + ms(live.v) + '</b> m/s'; }
+  const sp = $('#speed'); if (sp) { const on = !!(live && live.v != null && S.tracker.armed && !S.paused); sp.hidden = !on; if (on) sp.innerHTML = '<b>' + ms(live.v) + '</b> m/s'; }
 }
 
 function restGate() {
