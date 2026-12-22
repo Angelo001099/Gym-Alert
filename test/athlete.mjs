@@ -58,7 +58,7 @@ export function skeleton(pose) {
     const el = lin(sh, 1, dU, LEN.ua);
     // faDir: direzione fissa dell'avambraccio nelle coordinate del busto [testa, davanti, fuori] (panca: resta verticale)
     const e = deg(S.elbow), dF = S.faDir ? nrm(lin(u, S.faDir[0], f, S.faDir[1], l, sg * S.faDir[2])) : nrm(lin(dU, Math.cos(e), fA, Math.sin(e)));
-    const wr = lin(el, 1, dF, LEN.fa), idx = lin(wr, 1, dF, LEN.hand);
+    const wr = lin(el, 1, dF, LEN.fa), wa = deg(S.wrist || 0), idx = lin(wr, 1, dF, LEN.hand * Math.cos(wa), nrm(lin(dU, -Math.sin(e), fA, Math.cos(e))), LEN.hand * Math.sin(wa));
     Object.assign(J, { [k + 'hip']: hip, [k + 'kn']: kn, [k + 'an']: an, [k + 'heel']: heel, [k + 'toe']: toe, [k + 'sh']: sh, [k + 'el']: el, [k + 'wr']: wr, [k + 'idx']: idx });
   }
   return J;
@@ -75,7 +75,7 @@ export function place(J, anchor, at) {
 }
 
 // rumore correlato nel tempo (processo AR(1)) per ogni punto e asse
-function noiseField(seed) {
+export function noiseField(seed) {
   let s = seed >>> 0 || 1;
   const rnd = () => { s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
   const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());

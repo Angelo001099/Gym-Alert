@@ -1,5 +1,5 @@
 // node test/engine.test.mjs
-import { SetTracker, buildQueue, parseTempo, angle, FAMILIES, CATALOG, catalogFor } from '../js/engine.js';
+import { SetTracker, buildQueue, parseTempo, angle, FAMILIES, CATALOG, CHECKS, CHECK_NAMES, catalogFor } from '../js/engine.js';
 import { series } from '../js/synth.js';
 
 let fail = 0;
@@ -161,7 +161,8 @@ ok(parseTempo('3-1-X').ecc === 3 && parseTempo('3-1-X').expl, 'parse 3-1-X');
 ok(parseTempo('X').expl, 'parse X');
 ok(Math.round(angle({ x: 1, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 })) === 90, 'angolo 90°');
 ok(Object.values(CATALOG).every(c => FAMILIES[c.f]), 'ogni esercizio del catalogo ha una famiglia');
-ok(catalogFor('nuovo', 'Curl a martello').f === 'curl', 'esercizio nuovo riconosciuto dal nome');
+ok(catalogFor('nuovo', 'Curl a martello').f === 'curl' && catalogFor('x', 'Leg curl seduto').f === 'legcurl' && catalogFor('x', 'Calf raise').f === 'calf', 'esercizio nuovo riconosciuto dal nome');
+ok(Object.values(CATALOG).every(c => (c.checks || []).every(k => CHECKS[k] && CHECK_NAMES[k])), 'ogni controllo esiste e ha un nome leggibile');
 
 console.log(fail ? '\n' + fail + ' test falliti' : '\nTutti i test passati');
 process.exit(fail ? 1 : 0);

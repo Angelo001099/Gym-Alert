@@ -51,7 +51,7 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .ex-name{font:800 clamp(30px,4.4vw,46px)/1.02 var(--head);margin:0;text-wrap:balance;text-shadow:0 2px 12px rgba(0,0,0,.5)}
 .ex-sub{display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:8px}
 .tag{font:700 18px/1 var(--head);padding:6px 10px;border-radius:6px;background:rgba(28,32,35,.78);white-space:nowrap}
-.tag.set{background:var(--red)}
+.tag.set{background:var(--red)}.tag.last{background:rgba(63,164,91,.85)}.tag.rec{background:var(--yellow);color:#1C2023}
 .chips{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 .chip{font:600 14px/1 var(--body);padding:7px 10px;border-radius:999px;background:rgba(28,32,35,.8);white-space:nowrap}
 .chip.ok{color:#9BE0AE}.chip.bad{color:#FFB4A8}
@@ -195,7 +195,7 @@ code{background:#0F1214;padding:2px 6px;border-radius:5px;overflow-wrap:anywhere
 table.reps{border-collapse:collapse;width:100%;font-size:16px;margin-top:6px}
 table.reps th{font:600 13px/1.2 var(--body);color:var(--dim);text-align:left;padding:6px 8px;border-bottom:1px solid rgba(244,241,234,.15)}
 table.reps td{padding:6px 8px;border-bottom:1px solid rgba(244,241,234,.08)}
-table.reps td.n{font:700 19px/1 var(--head);white-space:nowrap}
+table.reps td.n{font:700 19px/1 var(--head);white-space:nowrap;text-align:left}
 table.reps .rs{font-size:19px;padding:3px 7px}
 .flist{margin:8px 0 0;padding-left:20px}
 .err{color:#FFB4A8}
@@ -234,15 +234,17 @@ td.n{font:700 20px var(--head);text-align:right}
     <p class="muted" id="rest-target" style="text-align:center"></p>
     <p style="text-align:center;font:700 22px/1.2 var(--head)"><span class="muted">Prossimo:</span> <span id="next-line"></span></p>
     <div class="row" style="justify-content:center"><button class="b green" id="b-ready">Sono pronto</button><button class="b small" id="b-rest-plus">+15"</button><button class="b small" id="b-del-set">Annulla questa serie</button></div>
-    <p class="muted" style="text-align:center">Puoi anche iniziare la serie e basta: il Trainer se ne accorge da solo.</p>
+    <p style="text-align:center;font-size:18px;margin:12px 0 0" id="rest-prog"></p>
+    <h3>Quante ripetizioni avevi ancora in canna?</h3>
+    <div class="rir" id="rest-rir"></div>
+    <p class="muted" id="rir-note"></p>
+    <div class="row"><button class="b small" id="b-more">Continua la stessa serie</button><button class="b small" id="b-split" hidden>Era una serie nuova</button></div>
+    <p class="muted">Per cluster, rest-pause e myo-rep: se riprendi entro 30 secondi le ripetizioni si aggiungono da sole. Per la prossima serie inizia e basta.</p>
     <h3>Peso per la prossima serie</h3>
     <div class="kg"><button class="b" data-kgn="-1" aria-label="Meno peso alla prossima serie">−</button><input class="kgin" id="kgn-in" inputmode="decimal" autocomplete="off" aria-label="Peso della prossima serie"><button class="b" data-kgn="1" aria-label="Più peso alla prossima serie">+</button><span class="muted" id="kgn-unit"></span></div>
     <p class="muted" id="kgn-note"></p>
     <div class="sum" id="rest-sum"></div>
     <div id="rest-faults"></div>
-    <h3>Quante ripetizioni avevi ancora in canna?</h3>
-    <div class="rir" id="rest-rir"></div>
-    <p class="muted" id="rir-note"></p>
     <h3>Carico usato in questa serie</h3>
     <div class="kg"><button class="b" id="kg-minus" aria-label="Meno carico">−</button><output id="kg-out">–</output><button class="b" id="kg-plus" aria-label="Più carico">+</button><span class="muted" id="kg-unit"></span></div>
     <div class="row">
